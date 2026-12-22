@@ -9,6 +9,7 @@ import * as A from '../../state/actions';
 import { openContextMenu, type MenuItem } from '../common/Menu';
 import { componentIcon } from '../common/icons';
 import { IconCoverage } from './IconCoverage';
+import { IconPackDialog, pickIconPack } from './IconPackDialog';
 import { MamlPreview } from './MamlPreview';
 import { openWallpaperCrop } from './WallpaperCrop';
 import { openSoundTrim } from './SoundTrim';
@@ -26,6 +27,8 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
   const [bg, setBg] = useState<'checker' | 'bg-dark' | 'bg-light'>('checker');
   const hasLayout = componentId === 'lockscreen' || componentId === 'widgets';
   const [pane, setPane] = useState<'files' | 'apps' | 'live'>(hasLayout ? 'live' : 'files');
+
+  const [iconPack, setIconPack] = useState<string | null>(null);
 
   const def = project?.components.find((c) => c.id === componentId);
   const files = useMemo(() => (project?.files ?? []).filter((f) => f.component === componentId), [project, componentId]);
@@ -50,6 +53,9 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
   const Icon = componentIcon(componentId);
   const destination = folder ?? (containers[0] ? `${containers[0].name}!/` : folders[0] ?? def.defaultRoot);
   const needsArchive = def.archive && def.defaultRoot && !containers.length && !project.files.some((f) => f.path.startsWith(`${def.defaultRoot}/`));
+
+  // Icons go into the archive, or into the plain folder of a theme that is still unpacked.
+  const iconFolder = folders.find((f) => f.endsWith('drawable-xxhdpi')) ?? `${containers[0] ? `${containers[0].name}!` : needsArchive ? `${def.defaultRoot}!` : def.defaultRoot}/res/drawable-xxhdpi`;
 
   // The wallpaper the Crop button works on: the selected picture, else the first one.
   const cropTarget = files.find((f) => f.kind === 'image' && selection.includes(f.path)) ?? files.find((f) => f.kind === 'image');
@@ -117,6 +123,10 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
               Apps on your phone
             </button>
           </div>
+          <span className="grow" />
+          <button className="btn btn-sm" onClick={() => void pickIconPack().then((p) => p && setIconPack(p))} title="Take icons from an Android icon pack (.apk)">
+            <Package /> Import icon pack…
+          </button>
         </div>
       )}
       {hasLayout && (
@@ -143,7 +153,7 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
               </div>
             </div>
           ) : (
-            <IconCoverage files={files} folder={folders.find((f) => f.endsWith('drawable-xxhdpi')) ?? `${containers[0]?.name ?? 'icons'}!/res/drawable-xxhdpi`} />
+            <IconCoverage files={files} folder={iconFolder} />
           )}
         </div>
       ) : (
@@ -279,6 +289,7 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
       </div>
       </>
       )}
+      {iconPack && <IconPackDialog path={iconPack} files={files} folder={iconFolder} container={needsArchive ? def.defaultRoot : null} onClose={() => setIconPack(null)} />}
     </div>
   );
 }

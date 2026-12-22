@@ -924,7 +924,7 @@ pub struct ProofRequest {
     /// Parts made with generative AI: the tools, what was generated and how it was directed.
     #[serde(default)]
     pub ai_text: String,
-    /// How the theme was made, in the designer's words: tools, order of work, what is in source/.
+    /// How the theme was made, in the designer's words: tools, order of work, what the files show.
     #[serde(default)]
     pub process: String,
 }
@@ -948,9 +948,113 @@ pub struct ExtraEntry {
     pub size: u64,
     /// The picked item it belongs to (the folder, or the file itself).
     pub root: String,
+    /// An editor's working file (PSD, XCF, Procreate...), which reviewers open to check the layers.
+    pub source: bool,
+    /// Layers in it, for the formats whose header says so (PSD, PSB, XCF). 0 or 1 means flattened.
+    pub layers: Option<u32>,
+}
+
+impl ExtraEntry {
+    fn new(path: &Path, rel: String, size: u64, root: &str) -> Self {
+        Self {
+            path: path.to_string_lossy().into_owned(),
+            rel,
+            size,
+            root: root.to_string(),
+            source: extra_folder(path) == "source",
+            layers: count_layers(path),
+        }
+    }
+}
+
+/// Number of layers in a PSD, PSB or XCF, read from its header. `None` for other formats,
+/// damaged files, and files that keep their layers somewhere this does not look.
+fn count_layers(path: &Path) -> Option<u32> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "psd" | "psb" | "xcf") {
+        return None;
+    }
+    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    if ext == "xcf" { xcf_layers(&mut file) } else { psd_layers(&mut file) }
+}
+
+fn be<const N: usize>(r: &mut impl std::io::Read) -> Option<[u8; N]> {
+    let mut buf = [0u8; N];
+    r.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn be32(r: &mut impl std::io::Read) -> Option<u32> {
+    be::<4>(r).map(u32::from_be_bytes)
+}
+
+fn psd_layers(r: &mut (impl std::io::Read + std::io::Seek)) -> Option<u32> {
+    let head = be::<26>(r)?;
+    if &head[..4] != b"8BPS" {
+        return None;
+    }
+    let big = head[5] == 2;
+    let depth = u16::from_be_bytes([head[22], head[23]]);
+    // Colour mode data, then image resources.
+    for _ in 0..2 {
+        let len = be32(r)?;
+        r.seek(std::io::SeekFrom::Current(len.into())).ok()?;
+    }
+    let mut length = || if big { be::<8>(r).map(u64::from_be_bytes) } else { be32(r).map(u64::from) };
+    if length()? == 0 {
+        return Some(0);
+    }
+    if length()? == 0 {
+        // 16 and 32-bit files keep their layers in a tagged block further on.
+        return if depth <= 8 { Some(0) } else { None };
+    }
+    Some(i16::from_be_bytes(be::<2>(r)?).unsigned_abs().into())
+}
+
+fn xcf_layers(r: &mut (impl std::io::Read + std::io::Seek)) -> Option<u32> {
+    let head = be::<14>(r)?;
+    if &head[..9] != b"gimp xcf " {
+        return None;
+    }
+    // "file" is version 0, later ones are "v001", "v002"...
+    let version: u32 = match &head[9..13] {
+        b"file" => 0,
+        v => std::str::from_utf8(&v[1..]).ok()?.parse().ok()?,
+    };
+    // Width, height and colour mode; the precision since version 4.
+    for _ in 0..if version >= 4 { 4 } else { 3 } {
+        be32(r)?;
+    }
+    let mut end = false;
+    for _ in 0..1000 {
+        let (kind, len) = (be32(r)?, be32(r)?);
+        if kind == 0 {
+            end = len == 0; // anything else is a damaged file
+            break;
+        }
+        r.seek(std::io::SeekFrom::Current(len.into())).ok()?;
+    }
+    if !end {
+        return None;
+    }
+    // Offsets of the layers, up to a zero.
+    for n in 0..100_000 {
+        let offset = if version >= 11 { u64::from_be_bytes(be::<8>(r)?) } else { be32(r)?.into() };
+        if offset == 0 {
+            return Some(n);
+        }
+    }
+    None
 }
 
 const MAX_SCAN_ENTRIES: usize = 20_000;
+
+/// The one folder of a generated proof, and the texts in it.
+const PROOF_FOLDER: &str = "Proof_Of_Copyright";
+const DECLARATION_FILE: &str = "Proof_Of_Copyright.txt";
+const SOURCES_FILE: &str = "SOURCES.txt";
+/// Working files named in the declaration; the rest are counted.
+const MAX_LISTED_SOURCES: usize = 40;
 
 fn walk(dir: &Path, rel: &str, root: &str, out: &mut Vec<ExtraEntry>, depth: u8) {
     if depth > 32 || out.len() >= MAX_SCAN_ENTRIES {
@@ -970,7 +1074,7 @@ fn walk(dir: &Path, rel: &str, root: &str, out: &mut Vec<ExtraEntry>, depth: u8)
             walk(&item.path(), &rel, root, out, depth + 1);
         } else if kind.is_file() {
             let size = item.metadata().map(|m| m.len()).unwrap_or(0);
-            out.push(ExtraEntry { path: item.path().to_string_lossy().into_owned(), rel, size, root: root.to_string() });
+            out.push(ExtraEntry::new(&item.path(), rel, size, root));
         }
     }
 }
@@ -984,7 +1088,7 @@ fn scan_extra(paths: &[String]) -> Vec<ExtraEntry> {
         if meta.is_dir() {
             walk(&path, &file_name(&path), raw, &mut out, 0);
         } else if meta.is_file() {
-            out.push(ExtraEntry { path: raw.clone(), rel: file_name(&path), size: meta.len(), root: raw.clone() });
+            out.push(ExtraEntry::new(&path, file_name(&path), meta.len(), raw));
         }
     }
     out
@@ -1017,7 +1121,8 @@ fn folder_section(entries: &[&ExtraEntry]) -> &'static str {
 fn extra_folder(path: &Path) -> &'static str {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     match ext.as_str() {
-        "psd" | "psb" | "ai" | "fig" | "sketch" | "xd" | "kra" | "procreate" | "clip" | "afdesign" | "afphoto" | "blend" | "c4d" => "source",
+        "psd" | "psb" | "xcf" | "ai" | "fig" | "sketch" | "xd" | "kra" | "ora" | "procreate" | "clip" | "afdesign" | "afphoto" | "af" | "cdr" | "pdn" | "aseprite"
+        | "blend" | "c4d" => "source",
         "pdf" | "doc" | "docx" | "txt" | "md" | "rtf" | "odt" | "html" | "htm" => "documents",
         _ => "supporting",
     }
@@ -1041,7 +1146,7 @@ fn unique_name(used: &mut std::collections::HashSet<String>, folder: &str, name:
 /// How the layered working files behind the artwork are handled in the proof.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WorkingFiles {
-    /// In `source/` (the default).
+    /// In the archive (the default).
     Included,
     /// Deleted or lost: the archive cannot contain them, and says so.
     Missing,
@@ -1058,11 +1163,8 @@ impl WorkingFiles {
         }
     }
 
-    fn sentence(self, in_archive: bool) -> &'static str {
-        // What the archive holds wins over what the designer meant to add.
-        if in_archive {
-            return "The layered working files are included in source/.";
-        }
+    /// What the declaration says when the archive holds no working file.
+    fn sentence(self) -> &'static str {
         match self {
             Self::Missing => {
                 "The layered working files are no longer available: they were deleted or lost, so this archive contains none."
@@ -1073,128 +1175,171 @@ impl WorkingFiles {
     }
 }
 
+/// A working file as named in the declaration.
+struct SourceFile {
+    name: String,
+    layers: Option<u32>,
+}
+
 /// Plain text from the UI, with the line endings the rest of the archive uses.
 fn crlf(text: &str) -> String {
     text.trim().replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
-fn declaration(
-    req: &ProofRequest,
-    version: &str,
-    stamp: &str,
-    attributions: &[ProofAttribution],
-    third_party: bool,
-    source_files: bool,
-) -> String {
+/// `Proof_Of_Copyright.txt`: short enough to be read whole, and limited to what the designer
+/// said and what the archive holds.
+fn declaration(req: &ProofRequest, version: &str, date: &str, attributions: &[ProofAttribution], sources: &[SourceFile]) -> String {
     let designer = req.designer.trim();
     let title = req.title.trim();
     let ai = req.ai_text.trim();
-    let working = WorkingFiles::parse(&req.working_files);
+    let declared = req.sources.trim();
     let taken: usize = attributions.iter().map(|a| a.files).sum();
-    // Whether the declaration has to be scoped: anything in it the designer did not make.
-    let disclosed = taken > 0 || !ai.is_empty() || third_party;
+    let mut number = 0;
+    let mut heading = |text: &str| {
+        number += 1;
+        format!("{number}. {text}\r\n\r\n")
+    };
 
-    let mut out = String::new();
-    out.push_str("PROOF OF COPYRIGHT\r\n==================\r\n\r\n");
-    out.push_str(&format!("Theme:     {title}\r\n"));
+    let mut out = String::from("COPYRIGHT AND ORIGINAL DESIGN DECLARATION\r\n\r\n");
+    out.push_str(&format!("Theme name: {title}\r\n"));
     if !version.is_empty() {
-        out.push_str(&format!("Version:   {version}\r\n"));
+        out.push_str(&format!("Version: {version}\r\n"));
     }
-    out.push_str(&format!("Designer:  {designer}\r\n"));
-    out.push_str(&format!("Prepared:  {stamp} UTC\r\n\r\n"));
-    out.push_str("Declaration\r\n-----------\r\n");
-    if disclosed {
+    out.push_str(&format!("Designer: {designer}\r\nDate: {date}\r\n\r\n"));
+
+    out.push_str(&heading("Original design"));
+    // Anything the designer did not make narrows the claim.
+    if taken > 0 || !ai.is_empty() || !declared.is_empty() {
         out.push_str(&format!(
-            "I, {designer}, declare that I am the author of the theme \"{title}\" submitted to the Xiaomi Theme \
-             Design Station. The parts I did not create myself are set out below, with where they come from and \
-             any permission to use them.\r\n\r\n"
+            "I, {designer}, am the author of the theme \"{title}\". The parts I did not create myself are set out below.\r\n\r\n"
         ));
     } else {
         out.push_str(&format!(
-            "I, {designer}, declare that I am the author of the theme \"{title}\" submitted to the Xiaomi Theme \
-             Design Station, that I created every part of it myself, and that no part of it was generated with AI \
-             or taken from another theme.\r\n\r\n"
+            "I, {designer}, am the author of the theme \"{title}\". I created every part of it myself: no part of it was \
+             generated with AI or taken from another theme.\r\n\r\n"
         ));
     }
     if !req.process.trim().is_empty() {
-        out.push_str("How the theme was made\r\n----------------------\r\n");
         out.push_str(&crlf(&req.process));
         out.push_str("\r\n\r\n");
     }
-    if !ai.is_empty() {
-        out.push_str("Generative AI\r\n-------------\r\n");
-        out.push_str(&crlf(ai));
-        out.push_str(
-            "\r\n\r\nI directed the generation, chose and edited the results, and built the theme around them. \
-             AI-generated material may not be protected by copyright in every country.\r\n\r\n",
-        );
-    }
-    if taken > 0 {
-        out.push_str("Material from other themes\r\n--------------------------\r\n");
-        out.push_str(&format!(
-            "{taken} file(s) of this theme come from other themes. They were found by comparing file contents; \
-             every source and affected file is listed in SOURCES.txt:\r\n"
-        ));
-        for a in attributions {
-            out.push_str(&format!("  {}\r\n", credit(a)));
+    if sources.is_empty() {
+        out.push_str(WorkingFiles::parse(&req.working_files).sentence());
+        out.push_str("\r\n\r\n");
+    } else {
+        out.push_str("My original editable files are included to show how the design was made:\r\n");
+        for file in sources.iter().take(MAX_LISTED_SOURCES) {
+            let note = match file.layers {
+                Some(0 | 1) => " (single layer)",
+                Some(_) => " (with layers)",
+                None => "",
+            };
+            out.push_str(&format!("- {}{note}\r\n", file.name));
+        }
+        if sources.len() > MAX_LISTED_SOURCES {
+            out.push_str(&format!("- and {} more\r\n", sources.len() - MAX_LISTED_SOURCES));
         }
         out.push_str("\r\n");
     }
-    if third_party {
-        out.push_str("Third-party and free-licensed material\r\n--------------------------------------\r\n");
-        out.push_str("Listed in SOURCES.txt with its source and the permission to use it commercially.\r\n\r\n");
-    }
-    out.push_str("Working files\r\n-------------\r\n");
-    out.push_str(working.sentence(source_files));
-    out.push_str("\r\n\r\n");
-    out.push_str("Contents\r\n--------\r\n");
-    out.push_str("  source/      Original working files (layered PSD and similar).\r\n");
-    out.push_str("  artwork/     Every image in the theme package at full resolution, at its path in the package.\r\n");
-    out.push_str("  documents/   Licences, authorisation forms, consent forms and other documents.\r\n");
-    out.push_str("  supporting/  Other evidence (sketches, work-in-progress exports, photos).\r\n");
-    out.push_str("  SOURCES.txt  Third-party, AI-generated and free-licensed material.\r\n");
-    out.push_str("  MANIFEST.txt Size and SHA-1 of every file in this archive.\r\n");
-    out
-}
-
-/// `SOURCES.txt`: everything the designer declared, plus the material found automatically.
-fn sources_list(req: &ProofRequest, attributions: &[ProofAttribution]) -> String {
-    let ai = req.ai_text.trim();
-    let declared = req.sources.trim();
-    let title = "THIRD-PARTY, AI-GENERATED AND FREE-LICENSED MATERIAL";
-    let mut out = format!("{title}\r\n{}\r\n\r\n", "=".repeat(title.len()));
-    if declared.is_empty() && ai.is_empty() && attributions.is_empty() {
-        out.push_str("None. Every element of this theme was created by the designer.\r\n");
-        return out;
+    if !ai.is_empty() {
+        out.push_str(&heading("AI-generated materials"));
+        out.push_str("Some elements were generated with AI tools:\r\n\r\n");
+        out.push_str(&crlf(ai));
+        out.push_str("\r\n\r\n");
     }
     if !declared.is_empty() {
+        out.push_str(&heading("Third-party and free-licensed materials"));
         out.push_str(&crlf(declared));
         out.push_str("\r\n\r\n");
     }
-    if !ai.is_empty() {
-        out.push_str("GENERATIVE AI\r\n-------------\r\n");
-        out.push_str(&crlf(ai));
-        out.push_str(
-            "\r\n\r\nProduced with generative AI under the designer's direction, then selected and edited by the \
-             designer. AI-generated material may not be protected by copyright in every country.\r\n\r\n",
-        );
-    }
-    if !attributions.is_empty() {
-        out.push_str("MATERIAL FROM OTHER THEMES\r\n--------------------------\r\n");
-        out.push_str("Detected automatically by Mi Theme Studio by comparing file contents with the themes it was\r\ntaken from. Every affected file of this theme is listed at its path in the package.\r\n\r\n");
+    if taken > 0 {
+        out.push_str(&heading("Material by other authors"));
+        out.push_str(&format!("{taken} file(s) of this theme come from the works below. Each file is listed in {SOURCES_FILE}.\r\n"));
         for a in attributions {
-            out.push_str(&format!("{}\r\n", credit(a)));
-            if !a.origin.trim().is_empty() {
-                out.push_str(&format!("  Taken from: {}\r\n", a.origin.trim()));
-            }
-            out.push_str(&format!("  Files ({}):\r\n", a.files));
-            for path in &a.paths {
-                out.push_str(&format!("    {path}\r\n"));
-            }
-            out.push_str("\r\n");
+            out.push_str(&format!("- {}\r\n", credit(a)));
         }
+        out.push_str("\r\n");
+    }
+    out.truncate(out.trim_end().len());
+    out.push_str("\r\n");
+    out
+}
+
+/// `SOURCES.txt`: every file found to come from someone else's work.
+fn sources_list(attributions: &[ProofAttribution]) -> String {
+    let mut out = String::from(
+        "MATERIAL BY OTHER AUTHORS\r\n\r\nFound by comparing file contents. Files are listed at their path in the theme package.\r\n\r\n",
+    );
+    for a in attributions {
+        out.push_str(&format!("{}\r\n", credit(a)));
+        if !a.origin.trim().is_empty() {
+            out.push_str(&format!("  Taken from: {}\r\n", a.origin.trim()));
+        }
+        out.push_str(&format!("  Files ({}):\r\n", a.files));
+        for path in &a.paths {
+            out.push_str(&format!("    {path}\r\n"));
+        }
+        out.push_str("\r\n");
     }
     out
+}
+
+/// Lays the archive out so the working files are the first thing a reviewer sees: one folder with
+/// the declaration and the sources side by side, and subfolders only for what is there.
+fn proof_entries(
+    req: &ProofRequest,
+    version: &str,
+    date: &str,
+    attributions: &[ProofAttribution],
+    artwork: Vec<(String, Vec<u8>)>,
+) -> AppResult<Vec<(String, Vec<u8>, Compression)>> {
+    let mut used = std::collections::HashSet::new();
+    let declaration_name = unique_name(&mut used, PROOF_FOLDER, DECLARATION_FILE);
+    let sources_name = (!attributions.is_empty()).then(|| unique_name(&mut used, PROOF_FOLDER, SOURCES_FILE));
+
+    let mut files: Vec<(String, Vec<u8>, Compression)> = Vec::new();
+    let mut working: Vec<SourceFile> = Vec::new();
+    let mut total = 0u64;
+    let extras = collect_extra(&req.extra_files, &req.exclude_extra);
+    for extra in &extras {
+        let path = PathBuf::from(&extra.path);
+        let data = read_file(&path, MAX_PROOF_EXTRA_BYTES, &file_name(&path))?;
+        total += data.len() as u64;
+        if total > MAX_PROOF_EXTRA_BYTES {
+            return Err(AppError::new("limit", "The added files are larger than 1 GB together."));
+        }
+        let section = if extra.rel.contains('/') {
+            let family: Vec<&ExtraEntry> = extras.iter().filter(|e| e.root == extra.root).collect();
+            folder_section(&family)
+        } else {
+            extra_folder(&path)
+        };
+        // A picked folder already called Proof_Of_Copyright is not nested in another one.
+        let rel = match extra.rel.split_once('/') {
+            Some((top, rest)) if top.eq_ignore_ascii_case(PROOF_FOLDER) => rest,
+            _ => extra.rel.as_str(),
+        };
+        let folder = if section == "source" { PROOF_FOLDER.to_string() } else { format!("{PROOF_FOLDER}/{section}") };
+        let name = unique_name(&mut used, &folder, rel);
+        if extra.source {
+            let shown = name.strip_prefix(PROOF_FOLDER).unwrap_or(&name).trim_start_matches('/').to_string();
+            working.push(SourceFile { name: shown, layers: extra.layers });
+        }
+        files.push((name, data, Compression::Deflated));
+    }
+    let art_folder = format!("{PROOF_FOLDER}/theme images");
+    for (path, data) in artwork {
+        // Images are already compressed.
+        files.push((unique_name(&mut used, &art_folder, &path), data, Compression::Stored));
+    }
+
+    let text = declaration(req, version, date, attributions, &working);
+    let mut entries = vec![(declaration_name, text.into_bytes(), Compression::Deflated)];
+    if let Some(name) = sources_name {
+        entries.push((name, sources_list(attributions).into_bytes(), Compression::Deflated));
+    }
+    entries.append(&mut files);
+    Ok(entries)
 }
 
 /// The designer's own proof, untouched: a single ZIP is copied as it is, any other files are
@@ -1292,56 +1437,9 @@ pub async fn designer_proof_build(app: AppHandle, request: ProofRequest) -> AppR
             (artwork, version)
         };
 
-        let mut used = std::collections::HashSet::new();
-        let mut entries: Vec<(String, Vec<u8>, Compression)> = Vec::new();
-        let mut extra_total = 0u64;
-        let extras = collect_extra(&req.extra_files, &req.exclude_extra);
-        for extra in &extras {
-            let path = PathBuf::from(&extra.path);
-            let data = read_file(&path, MAX_PROOF_EXTRA_BYTES, &file_name(&path))?;
-            extra_total += data.len() as u64;
-            if extra_total > MAX_PROOF_EXTRA_BYTES {
-                return Err(AppError::new("limit", "The added files are larger than 1 GB together."));
-            }
-            let section = if extra.rel.contains('/') {
-                let family: Vec<&ExtraEntry> = extras.iter().filter(|e| e.root == extra.root).collect();
-                folder_section(&family)
-            } else {
-                extra_folder(&path)
-            };
-            let name = unique_name(&mut used, section, &extra.rel);
-            entries.push((name, data, Compression::Deflated));
-        }
-        for (path, data) in artwork {
-            let name = unique_name(&mut used, "artwork", &path);
-            // Images are already compressed.
-            entries.push((name, data, Compression::Stored));
-        }
-
-        let stamp_ms = crate::storage::now_ms();
-        let stamp = {
-            let s = crate::storage::utc_stamp(stamp_ms);
-            format!("{}-{}-{} {}:{}:{}", &s[0..4], &s[4..6], &s[6..8], &s[9..11], &s[11..13], &s[13..15])
-        };
-        let sources = sources_list(&req, &attributions);
-        // The declaration states what the archive actually holds, not what was meant to be added.
-        let source_files = entries.iter().any(|(name, _, _)| name.starts_with("source/"));
-        let readme = declaration(
-            &req,
-            &version,
-            &stamp,
-            &attributions,
-            !req.sources.trim().is_empty(),
-            source_files,
-        );
-        entries.insert(0, ("SOURCES.txt".into(), sources.into_bytes(), Compression::Deflated));
-        entries.insert(0, ("README - Copyright declaration.txt".into(), readme.into_bytes(), Compression::Deflated));
-
-        let mut manifest = format!("MANIFEST  ({stamp} UTC)\r\nsize_bytes  sha1  path\r\n");
-        for (name, data, _) in &entries {
-            manifest.push_str(&format!("{}  {}  {}\r\n", data.len(), sha1_smol::Sha1::from(data).digest(), name));
-        }
-        entries.push(("MANIFEST.txt".into(), manifest.into_bytes(), Compression::Deflated));
+        let stamp = crate::storage::utc_stamp(crate::storage::now_ms());
+        let date = format!("{}-{}-{}", &stamp[0..4], &stamp[4..6], &stamp[6..8]);
+        let entries = proof_entries(&req, &version, &date, &attributions, artwork)?;
 
         let write: Vec<WriteEntry> = entries.iter().map(|(p, d, c)| WriteEntry { path: p, data: d, compression: *c }).collect();
         let zip = archive::write_zip(Cursor::new(Vec::new()), &write, |_, _| {})?.into_inner();
@@ -1386,6 +1484,15 @@ mod tests {
         assert_eq!(extra_folder(Path::new("x/Lock.PSD")), "source");
         assert_eq!(extra_folder(Path::new("consent.pdf")), "documents");
         assert_eq!(extra_folder(Path::new("me.jpg")), "supporting");
+    }
+
+    #[test]
+    fn working_files_of_common_editors_count_as_source() {
+        for name in ["a.psd", "b.XCF", "c.kra", "d.pdn", "e.afphoto"] {
+            assert_eq!(extra_folder(Path::new(name)), "source", "{name}");
+        }
+        assert_eq!(extra_folder(Path::new("consent.pdf")), "documents");
+        assert_eq!(extra_folder(Path::new("sketch.jpg")), "supporting");
     }
 
     #[test]
@@ -1482,78 +1589,123 @@ mod tests {
         }
     }
 
+    fn source(name: &str, layers: Option<u32>) -> SourceFile {
+        SourceFile { name: name.into(), layers }
+    }
+
     #[test]
     fn declaration_is_scoped_to_what_the_designer_made() {
-        let stamp = "2026-11-27 12:00:00";
-        // Nothing disclosed: the plain authorship declaration.
-        let plain = declaration(&proof_request(), "1.0", stamp, &[], false, true);
-        assert!(plain.contains("that I created every part of it myself"));
-        assert!(plain.contains("The layered working files are included in source/."));
-        assert!(!plain.contains("Generative AI"));
-        assert!(!plain.contains("Material from other themes"));
+        let date = "2026-11-27";
+        let layered = [source("Lockscreen.psd", Some(53)), source("Flat.psd", Some(1)), source("Icons.fig", None)];
+        // Nothing disclosed: the plain authorship declaration, naming the files that are there.
+        let plain = declaration(&proof_request(), "1.0", date, &[], &layered);
+        assert!(plain.contains("I created every part of it myself"));
+        assert!(plain.contains("- Lockscreen.psd (with layers)\r\n- Flat.psd (single layer)\r\n- Icons.fig\r\n"));
+        assert!(!plain.contains("2. "));
 
-        // Included but nothing ticked: the declaration says what the archive holds.
-        let empty = declaration(&proof_request(), "1.0", stamp, &[], false, false);
+        // No sources: the declaration says what the archive holds, and why.
+        let empty = declaration(&proof_request(), "1.0", date, &[], &[]);
         assert!(empty.contains("No layered working files are included in this archive."));
-        assert!(!empty.contains("are included in source/"));
-
-        // Ticked sources win over the declared status: the archive is what matters.
-        let mut req = proof_request();
-        req.working_files = "missing".into();
-        let kept = declaration(&req, "1.0", stamp, &[], false, true);
-        assert!(kept.contains("The layered working files are included in source/."));
-        assert!(!kept.contains("no longer available"));
-
-        // AI-generated parts and working files that no longer exist are stated, not implied.
-        let mut req = proof_request();
-        req.ai_text = "Wallpaper: Midjourney v6 from my prompt, repainted in Photoshop.".into();
-        req.working_files = "missing".into();
-        let ai = declaration(&req, "1.0", stamp, &[], false, false);
-        assert!(ai.contains("The parts I did not create myself are set out below"));
-        assert!(ai.contains("Generative AI"));
-        assert!(ai.contains("Midjourney v6"));
-        assert!(ai.contains("no longer available"));
-        assert!(!ai.contains("created every part of it myself"));
-
-        // Material from other themes is counted, credited and pointed at SOURCES.txt.
-        let taken = [attribution("Sky", &["wallpaper/bg.jpg", "icons/a.png"])];
+        assert!(!empty.contains("editable files are included"));
         let mut req = proof_request();
         req.working_files = "none".into();
-        let found = declaration(&req, "1.0", stamp, &taken, false, false);
-        assert!(found.contains("2 file(s) of this theme come from other themes"));
-        assert!(found.contains("\"Sky\" by Ann"));
-        assert!(found.contains("No layered working files were made for this theme."));
+        assert!(declaration(&req, "1.0", date, &[], &[]).contains("No layered working files were made for this theme."));
 
-        // The designer's process note is reproduced, and only when one is given.
-        let mut req = proof_request();
-        req.process = "Drew the landscape in Procreate; built the icon tiles in Figma.".into();
-        let made = declaration(&req, "1.0", stamp, &[], false, true);
-        assert!(made.contains("How the theme was made"));
-        assert!(made.contains("Drew the landscape in Procreate"));
-        assert!(!plain.contains("How the theme was made"));
+        // Ticked sources win over the declared status: the archive is what matters.
+        req.working_files = "missing".into();
+        assert!(!declaration(&req, "1.0", date, &[], &layered).contains("no longer available"));
+
+        // Everything disclosed gets its own numbered section and narrows the claim.
+        req.ai_text = "Wallpaper: Midjourney v6 from my prompt, repainted in Photoshop.".into();
+        req.sources = "Font: Inter, SIL Open Font License 1.1".into();
+        req.process = "Drew the landscape in Procreate.".into();
+        let taken = [attribution("Sky", &["wallpaper/bg.jpg", "icons/a.png"])];
+        let full = declaration(&req, "1.0", date, &taken, &[]);
+        assert!(full.contains("The parts I did not create myself are set out below"));
+        assert!(!full.contains("every part of it myself"));
+        assert!(full.contains("no longer available"));
+        assert!(full.contains("Drew the landscape in Procreate."));
+        assert!(full.contains("2. AI-generated materials") && full.contains("Midjourney v6"));
+        assert!(full.contains("3. Third-party and free-licensed materials") && full.contains("SIL Open Font License"));
+        assert!(full.contains("4. Material by other authors") && full.contains("2 file(s)") && full.contains("\"Sky\" by Ann"));
+
+        let list = sources_list(&taken);
+        assert!(list.contains("wallpaper/bg.jpg"));
+        assert!(list.contains("Taken from: Theme store · Sky"));
+    }
+
+    fn psd(layers: i16) -> Vec<u8> {
+        let mut d = b"8BPS\x00\x01\0\0\0\0\0\0\x00\x03\0\0\0\x01\0\0\0\x01\x00\x08\x00\x03".to_vec();
+        d.extend([0, 0, 0, 0, 0, 0, 0, 2, 9, 9]); // no colour data, two bytes of resources
+        if layers == 0 {
+            d.extend([0; 4]);
+        } else {
+            d.extend([0, 0, 0, 6, 0, 0, 0, 2]);
+            d.extend(layers.to_be_bytes());
+        }
+        d
+    }
+
+    fn xcf(version: &str, layers: usize) -> Vec<u8> {
+        let mut d = format!("gimp xcf {version}\0").into_bytes();
+        let wide = version == "v011";
+        d.extend(vec![0, 0, 0, 1].repeat(if wide { 4 } else { 3 }));
+        d.extend([0, 0, 0, 17, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]); // compression, end
+        for offset in (1..=layers as u64).chain([0]) {
+            if wide { d.extend(offset.to_be_bytes()) } else { d.extend((offset as u32).to_be_bytes()) }
+        }
+        d
     }
 
     #[test]
-    fn sources_list_names_ai_and_third_party_material() {
-        assert!(sources_list(&proof_request(), &[])
-            .contains("None. Every element of this theme was created by the designer."));
-
-        let mut req = proof_request();
-        req.sources = "Font: Inter, SIL Open Font License 1.1".into();
-        req.ai_text = "Icons generated with DALL·E, redrawn in Illustrator.".into();
-        let taken = [attribution("Sky", &["wallpaper/bg.jpg"])];
-        let list = sources_list(&req, &taken);
-        assert!(list.contains("SIL Open Font License 1.1"));
-        assert!(list.contains("GENERATIVE AI"));
-        assert!(list.contains("DALL"));
-        assert!(list.contains("MATERIAL FROM OTHER THEMES"));
-        assert!(list.contains("wallpaper/bg.jpg"));
-        assert!(list.contains("Taken from: Theme store · Sky"));
-        // Headings stay underlined (the rule is as long as the title above it).
-        for (title, rule) in list.lines().zip(list.lines().skip(1)) {
-            if !rule.is_empty() && rule.chars().all(|c| c == '=') {
-                assert_eq!(rule.chars().count(), title.chars().count(), "{title}");
-            }
+    fn layers_are_counted_from_the_header() {
+        let read = |d: Vec<u8>| psd_layers(&mut Cursor::new(d));
+        assert_eq!(read(psd(0)), Some(0));
+        assert_eq!(read(psd(5)), Some(5));
+        assert_eq!(read(psd(-5)), Some(5)); // negative: the first alpha channel is transparency
+        assert_eq!(read(b"not a psd, but long enough to read".to_vec()), None);
+        for version in ["file", "v003", "v011"] {
+            assert_eq!(xcf_layers(&mut Cursor::new(xcf(version, 3))), Some(3), "{version}");
         }
+        let mut cut = xcf("v011", 3);
+        cut.truncate(60);
+        assert_eq!(xcf_layers(&mut Cursor::new(cut)), None);
     }
-} 
+
+    #[test]
+    fn working_files_sit_next_to_the_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Proof_Of_Copyright");
+        std::fs::create_dir_all(folder.join("wip")).unwrap();
+        std::fs::write(folder.join("Lockscreen.psd"), psd(5)).unwrap();
+        std::fs::write(folder.join("wip").join("Time.xcf"), xcf("v011", 1)).unwrap();
+        std::fs::write(folder.join("Proof_Of_Copyright.txt"), b"mine").unwrap();
+        std::fs::write(dir.path().join("consent.pdf"), b"pdf").unwrap();
+        let mut req = proof_request();
+        req.extra_files = vec![folder.to_string_lossy().into(), dir.path().join("consent.pdf").to_string_lossy().into()];
+        let names = |e: &[(String, Vec<u8>, Compression)]| e.iter().map(|e| e.0.clone()).collect::<Vec<_>>();
+
+        let entries = proof_entries(&req, "1.0", "2026-11-27", &[], Vec::new()).unwrap();
+        assert_eq!(
+            names(&entries),
+            [
+                "Proof_Of_Copyright/Proof_Of_Copyright.txt",
+                "Proof_Of_Copyright/Lockscreen.psd",
+                "Proof_Of_Copyright/Proof_Of_Copyright (2).txt",
+                "Proof_Of_Copyright/wip/Time.xcf",
+                "Proof_Of_Copyright/documents/consent.pdf",
+            ]
+        );
+        let text = String::from_utf8(entries[0].1.clone()).unwrap();
+        assert!(text.contains("- Lockscreen.psd (with layers)\r\n- wip/Time.xcf (single layer)\r\n"));
+
+        // The sources list and the theme's images only appear when there are any.
+        req.extra_files.clear();
+        let art = vec![("wallpaper/bg.jpg".to_string(), b"jpg".to_vec())];
+        let entries = proof_entries(&req, "1.0", "2026-11-27", &[attribution("Sky", &["icons/a.png"])], art).unwrap();
+        assert_eq!(
+            names(&entries),
+            ["Proof_Of_Copyright/Proof_Of_Copyright.txt", "Proof_Of_Copyright/SOURCES.txt", "Proof_Of_Copyright/theme images/wallpaper/bg.jpg"]
+        );
+    }
+}

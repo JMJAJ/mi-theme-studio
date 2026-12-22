@@ -77,6 +77,8 @@ interface PublishState {
   tagGroups: DesignerTagGroup[];
   gifUrl: string | null;
   proofInfo: DesignerProofInfo | null;
+  /** Whether the theme's images go into the proof; null = only when there is no working file. */
+  includeArtwork: boolean | null;
   /** Theme images unticked in the proof's file tree. */
   excludedArtwork: string[];
   /** The designer brings their own proof: nothing is generated, the files below are the proof. */
@@ -118,6 +120,7 @@ const initial = (): Omit<PublishState, 'signingIn' | 'tagGroups'> => ({
   tags: [],
   gifUrl: null,
   proofInfo: null,
+  includeArtwork: null,
   excludedArtwork: [],
   ownProof: false,
   extraFiles: [],
@@ -157,7 +160,7 @@ function packageKey(): string {
 
 export function proofKey(): string {
   const s = get();
-  return hash(JSON.stringify([s.form.productName, s.form.designerName, s.ownProof, s.excludedArtwork, s.extraFiles, s.excludedExtra, s.sources, s.workingFiles, s.aiText, s.process, packageKey()]));
+  return hash(JSON.stringify([s.form.productName, s.form.designerName, s.ownProof, artworkIncluded(s), s.excludedArtwork, s.extraFiles, s.excludedExtra, s.sources, s.workingFiles, s.aiText, s.process, packageKey()]));
 }
 
 export const updateForm = (patch: Partial<PublishForm>) => set((s) => ({ form: { ...s.form, ...patch } }));
@@ -338,9 +341,26 @@ export function detailProblems(s: Pick<PublishState, 'form' | 'tags'> & { update
   return out;
 }
 
+/**
+ * The theme's own images prove little (anyone who has the theme has them) and bury the files
+ * that do, so they are left out once there is a working file, unless asked for.
+ */
+export function artworkIncluded(s: Pick<PublishState, 'includeArtwork' | 'extraEntries' | 'excludedExtra'>): boolean {
+  return s.includeArtwork ?? !ticked(s).some((e) => e.source);
+}
+
+/** What would make a reviewer doubt the ticked working files. They open them in Photoshop and check the layers. */
+export function sourceProblems(files: DesignerProofEntry[]): { flat: string[]; noPsd: boolean } {
+  const sources = files.filter((e) => e.source);
+  return {
+    flat: sources.filter((e) => e.layers !== null && e.layers <= 1).map((e) => e.rel),
+    noPsd: sources.length > 0 && !sources.some((e) => /\.ps[db]$/i.test(e.path)),
+  };
+}
+
 /** What the proof is made of, as ticked in the file tree. */
-export function proofSelection(s: Pick<PublishState, 'excludedArtwork' | 'extraFiles' | 'excludedExtra'>) {
-  return { includeArtwork: true, excludeArtwork: s.excludedArtwork, extraFiles: s.extraFiles, excludeExtra: s.excludedExtra };
+export function proofSelection(s: Pick<PublishState, 'includeArtwork' | 'excludedArtwork' | 'extraFiles' | 'extraEntries' | 'excludedExtra'>) {
+  return { includeArtwork: artworkIncluded(s), excludeArtwork: s.excludedArtwork, extraFiles: s.extraFiles, excludeExtra: s.excludedExtra };
 }
 
 /** Picked files that are still ticked. */
@@ -447,7 +467,7 @@ export async function exportProof() {
       output,
       title,
       designer,
-      ...(sameProject ? proofSelection(s) : proofSelection({ excludedArtwork: [], extraFiles: [], excludedExtra: [] })),
+      ...(sameProject ? proofSelection(s) : proofSelection({ includeArtwork: true, excludedArtwork: [], extraFiles: [], extraEntries: [], excludedExtra: [] })),
       sources: sameProject ? s.sources : '',
       workingFiles: sameProject ? s.workingFiles : 'included',
       aiText: sameProject ? s.aiText : '',

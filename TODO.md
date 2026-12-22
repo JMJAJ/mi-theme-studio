@@ -41,6 +41,8 @@
 - [x] Nine-patch editor: stretch/padding overlay, ruler editing, stretched preview; compiled (npTc) and source (border) formats.
 - [ ] Template-based "new component" scaffolds (with user-supplied templates; vendor templates are not bundled).
 - [x] Round-trip checks against real packages (`MTS_SAMPLES`): byte-identical untouched export, reopen, edit locality, validation. Current `<theme>` root and localized `<titles>` handled.
+- [x] Icon pack import (`.apk`): appfilter mapping, bitmap/vector/adaptive icons, recolour and background, source recorded. Not yet checked on a phone.
+- [ ] Icon packs: `iconback`/`iconmask`/`iconupon` as the theme's mask for uncovered apps.
 - [x] Multi-file find-and-replace across text and XML files (inside component archives too), one undoable change, XML kept well-formed.
 
 ## Research notes

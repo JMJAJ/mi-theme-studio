@@ -1,52 +1,22 @@
 // Which of the phone's apps the theme has icons for. Xiaomi's old editor
 // installed a helper APK ("ShowApps") for this; here the bundled scrcpy server
 // lists the apps, so nothing is installed on the phone.
-import { useEffect, useMemo, useState } from 'react';
-import { create } from 'zustand';
+import { useMemo, useState } from 'react';
 import { AlertTriangle, Check, Loader2, Plus, RefreshCw, Search, Smartphone } from 'lucide-react';
-import { api, errorMessage, resourceUrl } from '../../lib/api';
-import { fileName } from '../../lib/paths';
-import type { DeviceApp, FileInfo } from '../../lib/types';
-import { useStore } from '../../state/store';
+import { resourceUrl } from '../../lib/api';
+import { iconPackage } from '../../lib/iconPack';
+import type { FileInfo } from '../../lib/types';
 import * as A from '../../state/actions';
 import { FolderInput, Wand2 } from 'lucide-react';
 import { GenerateIconsDialog, importIconsMatched } from './IconTools';
-
-interface AppsState {
-  serial: string | null;
-  apps: DeviceApp[];
-  loading: boolean;
-  error: string | null;
-}
-const useApps = create<AppsState>(() => ({ serial: null, apps: [], loading: false, error: null }));
-
-async function loadApps(serial: string) {
-  useApps.setState({ loading: true, error: null, serial });
-  try {
-    const apps = await api.adbListApps(serial);
-    useApps.setState({ apps, loading: false });
-  } catch (e) {
-    useApps.setState({ loading: false, error: errorMessage(e) });
-  }
-}
-
-/** Package an icon file is for: `com.app.png` or `com.app#Activity.png`. */
-function iconPackage(path: string) {
-  return fileName(path).replace(/\.(png|webp|jpg)$/i, '').split('#')[0];
-}
+import { useDeviceApps } from './deviceApps';
 
 export function IconCoverage({ files, folder }: { files: FileInfo[]; folder: string }) {
-  const serial = useStore((s) => s.selectedSerial);
-  const ready = useStore((s) => !!s.adb?.devices.some((d) => d.serial === s.selectedSerial && d.state === 'device'));
-  const { apps, loading, error, serial: loadedFor } = useApps();
+  const { ready, apps: current, loading, error, reload } = useDeviceApps();
   const [filter, setFilter] = useState<'missing' | 'themed' | 'all'>('missing');
   const [query, setQuery] = useState('');
   const [showSystem, setShowSystem] = useState(true);
   const [generating, setGenerating] = useState(false);
-
-  useEffect(() => {
-    if (ready && serial && loadedFor !== serial && !useApps.getState().loading) void loadApps(serial);
-  }, [ready, serial, loadedFor]);
 
   const icons = useMemo(() => {
     const map = new Map<string, FileInfo>();
@@ -58,7 +28,7 @@ export function IconCoverage({ files, folder }: { files: FileInfo[]; folder: str
     return map;
   }, [files]);
 
-  if (!ready || !serial) {
+  if (!ready) {
     return (
       <div className="empty">
         <Smartphone />
@@ -68,7 +38,6 @@ export function IconCoverage({ files, folder }: { files: FileInfo[]; folder: str
     );
   }
 
-  const current = loadedFor === serial ? apps : [];
   const themed = current.filter((a) => icons.has(a.package)).length;
   const missingApps = current.filter((a) => !icons.has(a.package) && (showSystem || !a.system));
   const q = query.trim().toLowerCase();
@@ -96,7 +65,7 @@ export function IconCoverage({ files, folder }: { files: FileInfo[]; folder: str
           <button className="btn btn-sm" disabled={!missingApps.length} onClick={() => setGenerating(true)} title="Make a matching letter icon for every app that has none">
             <Wand2 /> Generate {missingApps.length || ''} missing…
           </button>
-          <button className="btn btn-ghost btn-sm" disabled={loading} onClick={() => void loadApps(serial)}>
+          <button className="btn btn-ghost btn-sm" disabled={loading} onClick={reload}>
             {loading ? <Loader2 className="spin" /> : <RefreshCw />} Refresh
           </button>
         </div>
@@ -121,7 +90,7 @@ export function IconCoverage({ files, folder }: { files: FileInfo[]; folder: str
         <div className="banner banner-err">
           <AlertTriangle />
           <span className="grow">{error}</span>
-          <button className="btn btn-sm" onClick={() => void loadApps(serial)}>
+          <button className="btn btn-sm" onClick={reload}>
             Retry
           </button>
         </div>

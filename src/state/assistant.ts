@@ -9,6 +9,7 @@ import { confirmDialog, getState as appState, setState as setAppState, updateLay
 import { historyGoto } from './actions';
 import type { ProjectSnapshot } from '../lib/types';
 import { WRITE_TOOLS, runTool, toolLabel, toolsForPermissionMode, type EditLocation, type Proposal } from './assistantTools';
+import { trimmed, withAppState, type ApiMessage } from './assistantHistory';
 import { THEME_KNOWLEDGE, themeContext } from './assistantContext';
 import { DEFAULT_PERMISSION_MODE, isPermissionMode, PERMISSION_INFO, type PermissionMode } from './assistantPermissions';
 import { DEFAULT_REASONING_EFFORT, isReasoningEffort, type ReasoningEffort } from './assistantReasoning';
@@ -53,12 +54,6 @@ export interface ChatSummary {
   project?: string;
 }
 
-/** OpenAI chat message. */
-type ApiMessage =
-  | { role: 'user'; content: string }
-  | { role: 'assistant'; content: string | null; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }
-  | { role: 'tool'; tool_call_id: string; content: string };
-
 interface AssistantState {
   settings: AiSettings | null;
   models: string[];
@@ -88,8 +83,6 @@ const INDEX_KEY = 'mts.assistant.chats.v2';
 const chatKey = (id: string) => `mts.assistant.chat.v2.${id}`;
 const MAX_CHATS = 60;
 const MAX_STEPS = 30;
-/** Older tool results are shortened past this many characters of history. */
-const HISTORY_BUDGET = 160_000;
 
 type SavedChat = Pick<AssistantState, 'items' | 'messages'> & { permissionMode?: PermissionMode; reasoningEffort?: ReasoningEffort };
 
@@ -189,6 +182,8 @@ function saveChat(s: AssistantState = get()) {
     }
     return;
   }
+  // `items` is what the person sees; `messages` is only for the model, and storing old
+  // results whole would push other chats out of the browser's few megabytes.
   const data = JSON.stringify({ items: s.items.slice(-400), messages: trimmed(s.messages), reasoningEffort: s.reasoningEffort, ...(s.permissionModeExplicit ? { permissionMode: s.permissionMode } : {}) });
   // A huge chat simply is not remembered.
   if (data.length > 3_000_000) return;
@@ -347,9 +342,9 @@ function ensureListener() {
   });
 }
 
-async function systemPrompt(): Promise<string> {
-  const permissionMode = get().permissionMode;
-  const permission = PERMISSION_INFO[permissionMode];
+/** The same text at every step, so providers can cache it; what changes goes to `withAppState`. */
+function systemPrompt(): string {
+  const permission = PERMISSION_INFO[get().permissionMode];
   return [
     'You are the assistant inside Mi Theme Studio, a desktop app for making MIUI/HyperOS theme packages (.mtz).',
     'You help the person design, explain, fix and build their theme. You can read and change the open theme with your tools and transform supported local raster images on this PC.',
@@ -357,7 +352,7 @@ async function systemPrompt(): Promise<string> {
     THEME_KNOWLEDGE,
     '',
     'Rules:',
-    '- The theme summary below is current; use it to find the right files. Read a file before editing it, and copy text exactly for edit_file (the "12| " line numbers in the summary are not part of the file).',
+    '- The newest message ends with a summary of the open theme. It is current; use it to find the right files. Read a file before editing it, and copy text exactly for edit_file (the "12| " line numbers in the summary are not part of the file).',
     '- Keep XML well-formed. Prefer small edit_file changes over rewriting whole files; keep the file\'s own style.',
     '- For local image work, use list_local_images to find raster files in the folder the person named, then use colorize_image when its luminance mapping fits. For custom processing, use run_terminal in Supervised or Full access mode and import the generated files with import_local_files. Use export_theme_files when the person asks to copy files or folders from the open theme to their PC; use list_files for package paths and ask for an absolute destination folder if they have not given one. If multiple source files or destinations are plausible, ask which one. Local image bytes stay on this PC; describe each import or export destination before applying it.',
     '- For image operations other than the available local luminance colorization, explain what the app can do and ask before promising edits. Do not claim you can create or edit fonts or sounds.',
@@ -368,25 +363,7 @@ async function systemPrompt(): Promise<string> {
     '- For terminal work, pass an absolute working_directory and a useful timeout. Explain the command and destination briefly. If the command creates an asset for the theme, import it with import_local_files after checking its output.',
     '- After a large XML change, run check_theme. When you finish, say briefly what you changed and where.',
     '- Answer in the language the person writes in. Be brief and practical; use Markdown with code blocks for XML.',
-    '',
-    '=== The open theme right now ===',
-    await themeContext(),
   ].join('\n');
-}
-
-/** Shorten old tool results so long chats stay within the model's context. */
-function trimmed(messages: ApiMessage[]): ApiMessage[] {
-  let total = messages.reduce((n, m) => n + (('content' in m && m.content) || '').length, 0);
-  if (total <= HISTORY_BUDGET) return messages;
-  const out = messages.slice();
-  for (let i = 0; i < out.length - 6 && total > HISTORY_BUDGET; i++) {
-    const m = out[i];
-    if (m.role === 'tool' && m.content.length > 400) {
-      total -= m.content.length - 60;
-      out[i] = { ...m, content: `${m.content.slice(0, 60)}… [older result removed to save space]` };
-    }
-  }
-  return out;
 }
 
 function approve(toolItem: string, proposal: Proposal, permissionMode: PermissionMode): Promise<boolean> {
@@ -470,7 +447,7 @@ async function runTurn(content: string) {
       const availableTools = toolsForPermissionMode(permissionMode);
       const useTools = !get().noTools && availableTools.length > 0;
       const body = {
-        messages: [{ role: 'system', content: await systemPrompt() }, ...trimmed(get().messages)],
+        messages: [{ role: 'system', content: systemPrompt() }, ...withAppState(trimmed(get().messages), await themeContext())],
         ...(useTools ? { tools: availableTools } : {}),
         ...(reasoningEffort === 'auto' ? {} : { reasoning_effort: reasoningEffort }),
       };

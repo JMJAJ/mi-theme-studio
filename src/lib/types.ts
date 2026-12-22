@@ -565,6 +565,30 @@ export interface PrepareThemeManagerResult {
   steps: string[];
 }
 
+/** An opened Android icon pack (.apk). */
+export interface IconPackInfo {
+  name: string;
+  package: string;
+  icons: number;
+  /** Packages of the apps it covers. */
+  apps: string[];
+}
+
+export type IconShape = 'squircle' | 'circle' | 'rounded' | 'square';
+
+/** How imported icons are restyled; null keeps the pack's own look. Colours are #rrggbb. */
+export interface IconPackStyle {
+  tint: string | null;
+  background: { shape: IconShape; color: string; scale: number } | null;
+}
+
+export interface IconPackImport {
+  snapshot: ProjectSnapshot;
+  result: BulkResult;
+  /** Icons in a format the app cannot draw. */
+  failed: string[];
+}
+
 export interface DeviceApp {
   label: string;
   package: string;

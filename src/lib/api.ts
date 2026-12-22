@@ -1,7 +1,7 @@
 // Typed wrappers over the native commands. All file system, archive and
 // device work happens in Rust; the UI only calls these.
 import { invoke } from '@tauri-apps/api/core';
-import type { DeviceApp, TryOnResult, ConvertResult,
+import type { DeviceApp, IconPackImport, IconPackInfo, IconPackStyle, TryOnResult, ConvertResult,
   LicenceReport,
   LocalImageData, LocalImageListing, TerminalResult,
   LicenseOutcome,
@@ -116,6 +116,12 @@ export const api = {
   terminalCancel: (runId: string) => call<boolean>('terminal_cancel', { runId }),
   /** Files made in the app (cropped wallpaper, generated icons): one undoable change, overwrites. */
   filesWrite: (files: { path: string; data: number[] }[], label: string) => call<BulkResponse>('files_write', { files, label }),
+  iconPackOpen: (path: string) => call<IconPackInfo>('icon_pack_open', { path }),
+  iconPackClose: () => call<void>('icon_pack_close'),
+  iconPackSamples: (path: string, packages: string[], style: IconPackStyle) =>
+    call<{ path: string; data: number[] }[]>('icon_pack_samples', { path, packages, style }),
+  iconPackImport: (path: string, folder: string, packages: string[], style: IconPackStyle) =>
+    call<IconPackImport>('icon_pack_import', { path, folder, packages, style }),
   fileReplace: (path: string, source: string) => call<ProjectSnapshot>('file_replace', { path, source }),
   filesDelete: (paths: string[]) => call<ProjectSnapshot>('files_delete', { paths }),
   fileRename: (path: string, newName: string) => call<PathsResponse>('file_rename', { path, newName }),
@@ -371,6 +377,10 @@ export interface DesignerProofEntry {
   size: number;
   /** The picked file or folder it belongs to. */
   root: string;
+  /** An editor's working file (PSD, XCF, Procreate…). */
+  source: boolean;
+  /** Layers in a PSD, PSB or XCF; 0 or 1 is a flattened file, null is unknown. */
+  layers: number | null;
 }
 export interface DesignerProofResult { path: string; bytes: number; files: number }
 export interface DesignerUploadProgress { what: 'package' | 'video' | 'copyright'; sent: number; total: number }

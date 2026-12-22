@@ -51,6 +51,7 @@ Everything runs locally. Packages are edited in memory, saves are atomic and bac
 
 - Every part of a theme (wallpapers, lock screen, icons, home screen, status bar, fonts, clocks, sounds, previews) is a visual card built from the theme's own artwork. Open one to browse, replace or add assets.
 - Wallpaper cropping, sound trimming, a nine-patch editor with stretch and padding rulers, and an icon coverage view.
+- **Icon pack import**: turn an Android icon pack (`.apk`) into theme icons without installing it. Take only the icons for the apps on your phone or the whole pack, and optionally recolour line icons or put them on a background. The pack is recorded as the source in the proof of copyright.
 - `description.xml` form editor that preserves comments, field order and unknown fields.
 - Undo and redo for every change, with a clickable history and a recovery copy of unsaved work.
 
@@ -119,6 +120,9 @@ Checks are structural. A clean report does not guarantee that a package installs
 
 **How do I open or edit an `.mtz` file?**
 An `.mtz` file is a MIUI / HyperOS theme package (a ZIP archive with nested component archives). Open it in Mi Theme Studio with `Ctrl+O`, edit any part, and save. Untouched parts are written back byte for byte.
+
+**How do I use an Android icon pack on MIUI or HyperOS?**
+Open or create a theme, go to **Design → Icons → Import icon pack…** and choose the pack's `.apk`. Packs with an `appfilter.xml` work, including vector and adaptive icons; tested with Arcticons, Lawnicons and Delta. Moving calendar and clock icons are imported as still pictures, and the pack's mask for apps it does not cover is not used. Applying icons follows the same rules as the rest of the theme (see the next questions). Check the pack's licence before you publish a theme that contains its artwork.
 
 **Can I make my own Xiaomi theme from scratch?**
 Yes. `Ctrl+N` creates a new theme, or you can start from a free theme downloaded from the built-in store and change it.

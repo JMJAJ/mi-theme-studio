@@ -354,3 +354,22 @@ fn place_file_replaces_same_stem_and_records_source() {
     let sound = project.place_file("ringtones/ringtone", "mp3", b"ID3".to_vec(), "Use ringtone", None).unwrap();
     assert_eq!(sound, "ringtones/ringtone.mp3");
 }
+
+/// Icon pack imports: class names as file names, thousands at once, one undo step.
+#[test]
+fn imports_many_app_icons_into_a_new_archive() {
+    let mut project = Project::new_empty("Icons");
+    project.create_container("icons").unwrap();
+    let before = project.files.len();
+    let folder = "icons!/res/drawable-xxhdpi";
+    let mut items: Vec<(String, Vec<u8>)> = (0..20_000).map(|i| (format!("{folder}/com.app{i}.png"), vec![1, 2, 3])).collect();
+    items.push((format!("{folder}/com.app1#org.other.Main$Inner.png"), vec![4, 5, 6]));
+    let started = std::time::Instant::now();
+    project.add_files(items, ConflictPolicy::Overwrite, "Import icons").unwrap();
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    let reopened = Project::from_bytes(&export(&project), "Icons.mtz", None, Limits::default()).unwrap();
+    assert_eq!(reopened.files[&format!("{folder}/com.app1#org.other.Main$Inner.png")].data, [4, 5, 6]);
+    assert_eq!(reopened.files.keys().filter(|p| p.starts_with(folder)).count(), 20_001);
+    project.undo().unwrap();
+    assert_eq!(project.files.len(), before);
+}

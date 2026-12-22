@@ -84,6 +84,30 @@ mockIPC((cmd, args) => {
     case 'screenshots_list':
     case 'store_downloads':
       return [];
+    case 'plugin:dialog|open':
+      return params.get('pick');
+    case 'icon_pack_open':
+      return { name: 'Sample Icons', package: 'com.example.icons', icons: 8120, apps: ['com.android.camera', 'com.android.chrome', 'com.miui.gallery', 'org.telegram.messenger', 'com.discord', 'com.whatsapp', 'com.spotify.music', ...Array.from({ length: 9000 }, (_, i) => `com.example.app${i}`)] };
+    case 'icon_pack_samples': {
+      const { packages, style } = args as unknown as { packages: string[]; style: { tint: string | null; background: { color: string; scale: number } | null } };
+      return Promise.all(packages.map(async (path, i) => {
+        const canvas = new OffscreenCanvas(192, 192);
+        const ctx = canvas.getContext('2d')!;
+        if (style.background) {
+          ctx.fillStyle = style.background.color;
+          ctx.fillRect(0, 0, 192, 192);
+        }
+        ctx.strokeStyle = style.tint ?? `hsl(${i * 40} 70% 60%)`;
+        ctx.lineWidth = 10;
+        ctx.beginPath();
+        ctx.arc(96, 96, 85 * ((style.background?.scale ?? 100) / 100), 0, 5);
+        ctx.stroke();
+        return { path, data: [...new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer())] };
+      }));
+    }
+    case 'icon_pack_import':
+      (globalThis as { __iconPackImport?: unknown }).__iconPackImport = args;
+      return { snapshot: fixture, result: { written: (args as unknown as { packages: string[] }).packages, skipped: [], overwritten: [] }, failed: [] };
     case 'adb_list_apps':
       return [
         ['Camera', 'com.android.camera', true], ['Chrome', 'com.android.chrome', true], ['Gallery', 'com.miui.gallery', true],

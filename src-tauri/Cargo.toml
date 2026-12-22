@@ -31,6 +31,8 @@ ureq = "3"
 sha1_smol = "1"
 png = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+# Draws vector icons from icon packs. No fonts, no embedded images, no file access.
+resvg = { version = "0.50", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"

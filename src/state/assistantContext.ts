@@ -150,7 +150,9 @@ async function describe(project: ProjectSnapshot): Promise<string> {
     const info = state.fileIndex.get(tab.path);
     if (info && textFile(info)) {
       const text = await readText(tab.path);
-      if (text !== null) out.push(`File open in the editor${state.drafts[tab.path] ? ' (with unapplied edits)' : ''}: ${tab.path}\n${withLineNumbers(text, 8000)}`);
+      // The complete file remains available through read_file. Keep the
+      // automatic context small because it is repeated on every loop step.
+      if (text !== null) out.push(`File open in the editor${state.drafts[tab.path] ? ' (with unapplied edits)' : ''}: ${tab.path}\n${withLineNumbers(text, 4000)}`);
     } else if (info) {
       out.push(`File open in the editor: ${tab.path} (${info.kind}${info.width ? `, ${info.width}x${info.height}` : ''})`);
     }

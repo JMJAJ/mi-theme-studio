@@ -13,8 +13,9 @@ export type { EditLocation };
 const GUIDES = import.meta.glob('../../docs/maml/*.md', { eager: true, query: '?raw', import: 'default' }) as Record<string, string>;
 const GUIDE_PAGES = new Map(Object.entries(GUIDES).map(([path, src]) => [path.replace(/^.*\/(.+)\.md$/, '$1'), src]));
 
-const MAX_READ = 40_000;
-const MAX_RESULT = 24_000;
+const MAX_READ = 24_000;
+// Keep tool replies useful while leaving room for several steps of history.
+const MAX_RESULT = 16_000;
 const DEFAULT_IMAGE_PALETTE = ['#26110E', '#773426', '#C24A1D', '#E68A23', '#F4D36A'];
 
 export interface ToolSpec {
@@ -225,7 +226,7 @@ export interface ToolOutcome {
 }
 
 
-const clip = (text: string, max = MAX_RESULT) => (text.length > max ? `${text.slice(0, max)}\n… [${text.length - max} more characters cut]` : text);
+const clip = (text: string, max = MAX_RESULT) => (text.length > max ? `${text.slice(0, max)}\n… [${text.length - max} more characters cut; narrow the request to see the rest]` : text);
 
 function needProject() {
   const project = getState().project;
@@ -531,7 +532,7 @@ async function run(name: string, input: Record<string, unknown>, ctx: ToolContex
         return {
           ok: true,
           summary: `Read ${fileName(path)} lines ${from}–${to}`,
-          result: `${path} lines ${from}-${to} of ${lines.length}:\n${body.join('\n')}`,
+          result: `${path} lines ${from}-${to} of ${lines.length}${to < lines.length ? ' (remaining lines omitted; use start_line/end_line to fetch them)' : ''}:\n${body.join('\n')}`,
         };
       }
       return { ok: true, summary: `Read ${fileName(path)}`, result: `${path} (${lines.length} lines${getState().drafts[path] ? ', unapplied draft' : ''}):\n${text}` };

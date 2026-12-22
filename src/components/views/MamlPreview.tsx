@@ -50,6 +50,8 @@ interface Ctx {
   slot: Slot;
   ord: Map<Element, number>;
   unknown: Set<string>;
+  /** Animated variables a wake-up command reads: running clocks the layout measures from. */
+  clocks?: Set<string>;
   /** Where a file is loaded from (the theme by default; inventory pictures are in memory). */
   url?: (f: FileInfo) => string;
 }
@@ -530,6 +532,15 @@ export function configDefaults(text: string | null): [string, string | number][]
   return out;
 }
 
+/** The value a <VariableAnimation> gives its variable at time t. */
+function variableAt(animEl: Element, t: number | null, ctx: Ctx) {
+  const anim = framesOf(animEl);
+  return frameValue(anim.frames, animTime(anim, t), 'value', ctx);
+}
+
+/** In the still pose, how long ago the screen woke (ms). */
+const WOKE_AGO = 600_000;
+
 /** Declared variables, in document order; two passes so later ones can feed earlier ones. */
 function collectVars(root: Element, ctx: Ctx) {
   const vars = Array.from(root.getElementsByTagName('Var'));
@@ -553,8 +564,8 @@ function collectVars(root: Element, ctx: Ctx) {
       if (!name || v.parentElement?.tagName === 'Vars') continue;
       const animEl = Array.from(v.children).find((c) => c.tagName === 'VariableAnimation');
       if (animEl) {
-        const anim = framesOf(animEl);
-        const value = frameValue(anim.frames, animTime(anim, ctx.t), 'value', ctx);
+        // At rest a clock started on waking has been running since then, so intros measured from it are over.
+        const value = variableAt(animEl, ctx.t === null && ctx.clocks?.has(name) ? WOKE_AGO : ctx.t, ctx);
         if (value !== undefined) ctx.vars.set(name, value);
         continue;
       }
@@ -578,13 +589,15 @@ function collectVars(root: Element, ctx: Ctx) {
  * Layouts use them to switch on their resting state (and start intro
  * animations from `#time`). When playing, commands fire at their delay after
  * the preview starts; for the still pose the screen woke a while ago.
+ * Animated variables count from the wake-up too: `kp = #timer` stores the
+ * timer's value at that moment, not the one it has reached now.
  * Returns whether any variable was set.
  */
 function runWakeCommands(root: Element, ctx: Ctx) {
   const ext = Array.from(root.children).find((c) => c.tagName === 'ExternalCommands');
   if (!ext) return false;
   const now = ctx.now.getTime();
-  const wokeAt = ctx.t === null ? now - 600_000 : now - ctx.t;
+  const wokeAt = ctx.t === null ? now - WOKE_AGO : now - ctx.t;
   const cmds: { el: Element; delay: number; i: number }[] = [];
   let i = 0;
   for (const trigger of Array.from(ext.children)) {
@@ -596,11 +609,25 @@ function runWakeCommands(root: Element, ctx: Ctx) {
   }
   if (!cmds.length) return false;
   cmds.sort((a, b) => a.delay - b.delay || a.i - b.i);
+  const animated = new Map<string, Element>();
+  for (const v of Array.from(root.getElementsByTagName('Var'))) {
+    const animEl = Array.from(v.children).find((c) => c.tagName === 'VariableAnimation');
+    const name = v.getAttribute('name');
+    if (animEl && name) animated.set(name, animEl);
+  }
+  ctx.clocks = new Set();
   const time = ctx.vars.get('time');
   for (const { el, delay } of cmds) {
     const name = el.getAttribute('name');
     if (!name) continue;
     ctx.vars.set('time', wokeAt + delay);
+    for (const [, read] of `${el.getAttribute('condition') ?? ''} ${el.getAttribute('expression') ?? ''}`.matchAll(/[#@]([\w.]+)/g)) {
+      const animEl = animated.get(read);
+      const value = animEl && variableAt(animEl, delay, ctx);
+      if (value === undefined) continue;
+      ctx.clocks.add(read);
+      ctx.vars.set(read, value);
+    }
     if (el.hasAttribute('condition') && evalNumber(el.getAttribute('condition'), ctx.vars) <= 0) continue;
     const expr = el.getAttribute('expression');
     ctx.vars.set(name, el.getAttribute('type') === 'string' ? evalString(expr, ctx.vars) : evalNumber(expr, ctx.vars));

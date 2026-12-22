@@ -7,6 +7,7 @@ import { runCommand } from '../../state/commands';
 import { formatBytes, formatTime, plural } from '../../lib/format';
 import { ProblemList } from './ProblemList';
 import { ExportChecklist } from './ExportChecklist';
+import { TargetPicker } from './TargetPicker';
 import { PublishWizard } from './PublishWizard';
 import { PublishedThemes } from './PublishedThemes';
 import { exportProof, projectId, startPublishing, usePublish } from '../../state/publish';
@@ -82,6 +83,8 @@ export function BuildView() {
             </div>
           </div>
         )}
+
+        <TargetPicker />
 
         <ExportChecklist />
 

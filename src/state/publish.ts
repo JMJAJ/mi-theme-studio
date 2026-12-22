@@ -18,6 +18,7 @@ import type { ProjectSnapshot } from '../lib/types';
 import { save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { formatBytes, plural } from '../lib/format';
+import { targetOf } from '../lib/themeTarget';
 import { goTo } from './actions';
 import { toast, useStore } from './store';
 
@@ -218,6 +219,16 @@ async function prefill() {
   }
 }
 
+/** A new theme goes to the station as the system its description.xml declares. */
+async function prefillTarget(id: string | null) {
+  try {
+    const target = targetOf(await api.metadataGet());
+    if (target && get().projectId === id && !get().updateOf) set({ miuiVersion: target.station });
+  } catch {
+    // Keep the default; the wizard still lets you choose.
+  }
+}
+
 export async function refreshProofInfo() {
   try {
     set({ proofInfo: await api.designerProofInfo() });
@@ -242,6 +253,7 @@ export function startPublishing(update?: DesignerProductDetail) {
     : get().projectId === id ? get().updateOf : null;
   if (get().projectId !== id || get().updateOf?.productId !== target?.productId) {
     set({ ...initial(), projectId: id, updateOf: target });
+    if (!target) void prefillTarget(id);
     if (update) {
       // Start from what is on the station; the version and change log are new.
       const mv = update.auditMiuiVersion;

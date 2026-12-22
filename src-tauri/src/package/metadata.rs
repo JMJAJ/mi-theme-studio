@@ -63,7 +63,7 @@ pub struct FieldUpdate {
 
 pub fn default_description_xml(title: &str) -> String {
     format!(
-        "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<{ROOT_NAME}>\n<title>{}</title>\n<designer></designer>\n<author></author>\n<version>1.0</version>\n<uiVersion>14</uiVersion>\n<description></description>\n</{ROOT_NAME}>\n",
+        "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<{ROOT_NAME}>\n<title>{}</title>\n<designer></designer>\n<author></author>\n<version>1.0</version>\n<uiVersion>17</uiVersion>\n<miuiAdapterVersion>3.3</miuiAdapterVersion>\n<description></description>\n</{ROOT_NAME}>\n",
         escape(title)
     )
 }

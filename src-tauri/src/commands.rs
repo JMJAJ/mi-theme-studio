@@ -576,7 +576,7 @@ pub fn terminal_cancel(run_id: String) -> bool {
 }
 
 /// A file produced inside the app (a cropped wallpaper, a generated icon).
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct GeneratedFile {
     pub path: String,
     pub data: Vec<u8>,
@@ -2623,4 +2623,121 @@ mod live_tests {
         assert_eq!(live_host("https://ipwho.is.evil.com/"), None);
         assert_eq!(live_host("https://evil.com/?h=ipwho.is"), None);
     }
+}
+
+// ----- icon packs ------------------------------------------------------------
+
+/// The icon pack the import dialog has open, so restyling the samples does not
+/// read a large APK again each time.
+static OPEN_ICON_PACK: std::sync::Mutex<Option<(String, Arc<crate::iconpack::Pack>)>> = std::sync::Mutex::new(None);
+
+fn icon_pack(path: &str) -> AppResult<Arc<crate::iconpack::Pack>> {
+    let mut open = lock(&OPEN_ICON_PACK);
+    if let Some((_, pack)) = open.as_ref().filter(|(p, _)| p == path) {
+        return Ok(pack.clone());
+    }
+    let pack = Arc::new(crate::iconpack::Pack::open(Path::new(path))?);
+    *open = Some((path.to_string(), pack.clone()));
+    Ok(pack)
+}
+
+fn icon_painter(style: &crate::iconpack::Style) -> AppResult<crate::iconpack::Painter> {
+    crate::iconpack::Painter::new(style).ok_or_else(|| AppError::invalid("Colours must look like #ff6a1a."))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IconPackInfo {
+    pub name: String,
+    pub package: String,
+    pub icons: usize,
+    /// Packages of the apps the pack covers.
+    pub apps: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn icon_pack_open(app: AppHandle, path: String) -> AppResult<IconPackInfo> {
+    blocking(app, move |_, _| {
+        // Picking a file again reads it again: it may have been replaced.
+        lock(&OPEN_ICON_PACK).take();
+        let pack = icon_pack(&path)?;
+        Ok(IconPackInfo {
+            name: pack.name.clone(),
+            package: pack.package.clone(),
+            icons: pack.icon_count(),
+            apps: pack.packages().into_iter().map(String::from).collect(),
+        })
+    })
+    .await
+}
+
+/// Frees the pack when the dialog closes.
+#[tauri::command]
+pub async fn icon_pack_close(app: AppHandle) -> AppResult<()> {
+    blocking(app, |_, _| {
+        lock(&OPEN_ICON_PACK).take();
+        Ok(())
+    })
+    .await
+}
+
+/// The icons of a few apps, drawn as the import would draw them.
+#[tauri::command]
+pub async fn icon_pack_samples(
+    app: AppHandle,
+    path: String,
+    packages: Vec<String>,
+    style: crate::iconpack::Style,
+) -> AppResult<Vec<GeneratedFile>> {
+    blocking(app, move |_, _| {
+        let pack = icon_pack(&path)?;
+        let painter = icon_painter(&style)?;
+        let only = packages.into_iter().take(24).collect();
+        let mut plan = pack.plan(&only);
+        plan.retain(|name, _| only.contains(name));
+        let (icons, _) = pack.draw(&plan, &painter);
+        Ok(icons.into_iter().map(|(path, data)| GeneratedFile { path, data }).collect())
+    })
+    .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IconPackImport {
+    pub snapshot: ProjectSnapshot,
+    pub result: BulkResult,
+    /// Icons in a format this app cannot draw.
+    pub failed: Vec<String>,
+}
+
+/// Adds the pack's icons for these apps to the theme, replacing the ones it has, as one undoable change, and remembers
+/// where they came from for the proof of copyright.
+#[tauri::command]
+pub async fn icon_pack_import(
+    app: AppHandle,
+    path: String,
+    folder: String,
+    packages: Vec<String>,
+    style: crate::iconpack::Style,
+) -> AppResult<IconPackImport> {
+    blocking(app, move |state, _| {
+        let pack = icon_pack(&path)?;
+        let painter = icon_painter(&style)?;
+        let (icons, failed) = pack.draw(&pack.plan(&packages.into_iter().collect()), &painter);
+        if icons.is_empty() {
+            return Err(AppError::invalid("None of these icons could be drawn."));
+        }
+        let items = icons.into_iter().map(|(name, png)| (paths::join(&folder, &format!("{name}.png")), png)).collect();
+        with_main(state, |project| {
+            let result = project.add_files(items, ConflictPolicy::Overwrite, &format!("Import icons from {}", pack.name))?;
+            let origin = crate::provenance::Source {
+                title: pack.name.clone(),
+                author: String::new(),
+                origin: format!("Icon pack · {}", if pack.package.is_empty() { &pack.name } else { &pack.package }),
+            };
+            remember_origin(state, project, origin, &result.written);
+            Ok(IconPackImport { snapshot: snapshot(project, "main"), result, failed })
+        })
+    })
+    .await
 }

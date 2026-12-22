@@ -5,7 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { api, errorCode, errorMessage, newOpId, resourceUrl } from '../lib/api';
 import { fileName, joinPath, parentOf, splitNested, validateName } from '../lib/paths';
-import type { AdbLogEntry, ConflictPolicy, DownloadedTheme, MediaTarget, ExportProgress, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
+import type { AdbLogEntry, ConflictPolicy, DownloadedTheme, IconPackStyle, MediaTarget, ExportProgress, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
 import { formatBytes, plural } from '../lib/format';
 import { useMirrorStream } from './mirrorStream';
 import {
@@ -614,6 +614,25 @@ export async function addAppIcon(pkg: string, label: string, folder: string) {
   if (!response) return;
   applySnapshot(response.snapshot);
   toast('success', `Icon for ${label} added`);
+}
+
+/** Take these apps' icons from an icon pack. `container` is the archive to create first, if any. */
+export async function importIconPack(job: { path: string; folder: string; container: string | null; packages: string[]; style: IconPackStyle; name: string }) {
+  if (!getState().project) return false;
+  if (job.container && !(await ensureContainer(job.container))) return false;
+  const response = await guard('Import icon pack', () => api.iconPackImport(job.path, job.folder, job.packages, job.style), 'Importing icons…');
+  if (!response) return false;
+  applySnapshot(response.snapshot);
+  const { failed, result } = response;
+  for (const f of failed.slice(0, 50)) log('warning', `Icon pack: “${f}” is in a format that cannot be drawn, skipped`);
+  if (failed.length > 50) log('warning', `Icon pack: ${failed.length - 50} more could not be drawn`);
+  toast(
+    failed.length ? 'warning' : 'success',
+    `${plural(result.written.length, 'icon file')} added from ${job.name}${failed.length ? `, ${failed.length} could not be drawn (listed in the output log)` : ''}`,
+    undefined,
+    afterChange(job.container ? 2 : 1),
+  );
+  return true;
 }
 
 export async function addFilesDialog(folder: string) {

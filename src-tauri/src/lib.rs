@@ -7,6 +7,7 @@
 //! - `storage`: settings, recents, autosave recovery, backups
 //! - `adb`: device discovery, details, screenshots, verified file copy
 //! - `store`: online theme store (browse, details, verified free downloads)
+//! - `iconpack`: Android icon packs (.apk) as a source of theme icons
 //! - `ai`: OpenAI-compatible chat client for the assistant
 //! - `designer`: publishing to the Xiaomi Theme Design Station
 //! - `provenance`: where theme material came from (disclosed in the proof of copyright)
@@ -17,6 +18,7 @@ pub mod ai;
 pub mod commands;
 pub mod designer;
 pub mod error;
+pub mod iconpack;
 pub mod inventory;
 pub mod package;
 pub mod project;
@@ -113,6 +115,10 @@ pub fn run() {
             commands::terminal_run,
             commands::terminal_cancel,
             commands::files_write,
+            commands::icon_pack_open,
+            commands::icon_pack_close,
+            commands::icon_pack_samples,
+            commands::icon_pack_import,
             commands::file_replace,
             commands::files_delete,
             commands::file_rename,

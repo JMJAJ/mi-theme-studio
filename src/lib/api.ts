@@ -377,6 +377,10 @@ export interface DesignerProofEntry {
   size: number;
   /** The picked file or folder it belongs to. */
   root: string;
+  /** An editor's working file (PSD, XCF, Procreate…). */
+  source: boolean;
+  /** Layers in a PSD, PSB or XCF; 0 or 1 is a flattened file, null is unknown. */
+  layers: number | null;
 }
 export interface DesignerProofResult { path: string; bytes: number; files: number }
 export interface DesignerUploadProgress { what: 'package' | 'video' | 'copyright'; sent: number; total: number }

@@ -66,7 +66,27 @@ describe('publish flow helpers', () => {
     expect(withAi).not.toBe(base);
     usePublish.setState({ workingFiles: 'missing' });
     expect(proofKey()).not.toBe(withAi);
-    usePublish.setState({ process: 'Drew the icon tiles in Figma, exported the layered files to source/.' });
+    usePublish.setState({ process: 'Drew the icon tiles in Figma, exported the layered files.' });
     expect(proofKey()).not.toBe(withAi);
+  });
+
+  it('leaves the theme images out once there is a working file', async () => {
+    const { artworkIncluded } = await import('./publish');
+    const psd = { path: '/a/Lock.psd', rel: 'Lock.psd', size: 1, root: '/a/Lock.psd', source: true, layers: 53 };
+    const photo = { ...psd, path: '/a/me.jpg', rel: 'me.jpg', source: false, layers: null };
+    const s = { includeArtwork: null, extraEntries: [photo], excludedExtra: [] };
+    expect(artworkIncluded(s)).toBe(true);
+    expect(artworkIncluded({ ...s, extraEntries: [photo, psd] })).toBe(false);
+    expect(artworkIncluded({ ...s, extraEntries: [psd], excludedExtra: [psd.path] })).toBe(true);
+    expect(artworkIncluded({ ...s, extraEntries: [psd], includeArtwork: true })).toBe(true);
+  });
+
+  it('spots working files a reviewer cannot check', async () => {
+    const { sourceProblems } = await import('./publish');
+    const file = (rel: string, layers: number | null, source = true) => ({ path: `/a/${rel}`, rel, size: 1, root: `/a/${rel}`, source, layers });
+    expect(sourceProblems([])).toEqual({ flat: [], noPsd: false });
+    expect(sourceProblems([file('a.xcf', 9), file('b.fig', null)])).toEqual({ flat: [], noPsd: true });
+    expect(sourceProblems([file('a.xcf', 9), file('a.psd', 9)])).toEqual({ flat: [], noPsd: false });
+    expect(sourceProblems([file('a.PSD', 1), file('b.jpg', null, false)])).toEqual({ flat: ['a.PSD'], noPsd: false });
   });
 });

@@ -40,6 +40,8 @@ import {
   addProofPaths,
   removeProofRoot,
   setProofIncluded,
+  artworkIncluded,
+  sourceProblems,
   ticked,
   updateForm,
   uploadVideo,
@@ -352,6 +354,7 @@ function DetailsStep() {
 function ProofStep() {
   const info = usePublish((s) => s.proofInfo);
   const excludedArtwork = usePublish((s) => s.excludedArtwork);
+  const withArtwork = usePublish(artworkIncluded);
   const extraEntries = usePublish((s) => s.extraEntries);
   const excludedExtra = usePublish((s) => s.excludedExtra);
   const sources = usePublish((s) => s.sources);
@@ -362,7 +365,8 @@ function ProofStep() {
   const updateOf = usePublish((s) => s.updateOf);
   useEffect(() => void refreshProofInfo(), []);
   const chosen = ticked({ extraEntries, excludedExtra });
-  const hasPsd = chosen.some((e) => /\.(psd|psb|ai|kra|procreate|afdesign|fig|sketch|xd)$/i.test(e.path));
+  const hasSource = chosen.some((e) => e.source);
+  const problems = sourceProblems(chosen);
   const artwork = useMemo(() => (info?.artwork ?? []).map((f) => ({ key: f.path, rel: f.path, size: f.size })), [info]);
   const extras = useMemo(() => extraEntries.map((e) => ({ key: e.path, rel: e.rel, size: e.size, root: e.root })), [extraEntries]);
   const artTicked = artwork.filter((f) => !excludedArtwork.includes(f.key));
@@ -380,7 +384,7 @@ function ProofStep() {
   const files = (
     <div className="field">
       <div className="row">
-        <label className="field-label grow">{ownProof ? 'Your proof of copyright' : 'Your files and folders'}</label>
+        <label className="field-label grow">{ownProof ? 'Your proof of copyright' : 'Your source files'}</label>
         <button className="btn btn-sm" onClick={() => void pick(false)}>
           <Plus /> Add files…
         </button>
@@ -396,9 +400,34 @@ function ProofStep() {
         empty={
           ownProof
             ? 'Nothing added yet. Add your ZIP, or the files and folders to zip. Folders keep their structure; untick what you do not want.'
-            : 'None added. The proof still works without them, but source files make approval much more likely. Folders keep their structure; untick what you do not want.'
+            : 'None added. Reviewers open the source file in Photoshop and check its layers, so a proof with only the theme’s own images is likely to be rejected. Add a few layered files of the main artwork, such as the lock screen and the clock.'
         }
       />
+      {problems.flat.length > 0 && (
+        <div className="publish-callout is-warn">
+          <AlertTriangle />
+          <div>
+            {problems.flat.slice(0, 3).join(', ')}
+            {problems.flat.length > 3 && ` and ${problems.flat.length - 3} more`} {problems.flat.length === 1 ? 'has' : 'have'} no separate layers, so there
+            is nothing for the reviewer to check. Add the version you worked on, from before it was flattened.
+          </div>
+        </div>
+      )}
+      {problems.noPsd && (
+        <div className="publish-callout is-warn">
+          <AlertTriangle />
+          <div>
+            None of these is a PSD, and reviewers use Photoshop. Export a PSD copy with its layers and add it next to the original. In GIMP: File →
+            Export As…, with a name ending in .psd.
+          </div>
+        </div>
+      )}
+      {!ownProof && (
+        <div className="field-hint">
+          Also add licences for anything you did not make, and a screenshot of the image details for your own photos. If the design shows a real
+          person, add their signed image-consent form and a photo of you holding your photo ID.
+        </div>
+      )}
     </div>
   );
 
@@ -416,7 +445,7 @@ function ProofStep() {
       <p className="muted publish-lead">
         {ownProof
           ? 'Xiaomi gets exactly what you tick below and nothing else: no declaration, no third-party list, no artwork. A single ZIP is sent as it is; anything else is zipped together as it is, folders included.'
-          : 'Xiaomi asks for one ZIP that shows the theme is yours. The app builds it for you when you submit: a copyright declaration that states how the theme was made, a list of third-party and AI-generated material, a checksum manifest, and the files you tick below.'}
+          : 'Xiaomi asks for one ZIP that shows the theme is yours. The app builds it when you submit: one folder with your source files and a short copyright declaration next to them.'}
       </p>
 
       {updateOf && updateOf.refusal.length > 0 && <Refusal reasons={updateOf.refusal} />}
@@ -443,13 +472,15 @@ function ProofStep() {
         </div>
       )}
 
+      {files}
+
       {!ownProof && (
         <>
-          <div className="field">
-            <label className="field-label">The layered working files</label>
+          {!hasSource && <div className="field">
+            <label className="field-label">No source file added</label>
             <div className="segmented" role="group" aria-label="Working files">
               <button aria-pressed={workingFiles === 'included'} onClick={() => usePublish.setState({ workingFiles: 'included' })}>
-                Included above
+                Not stated
               </button>
               <button aria-pressed={workingFiles === 'missing'} onClick={() => usePublish.setState({ workingFiles: 'missing' })}>
                 Deleted or lost
@@ -458,17 +489,8 @@ function ProofStep() {
                 Never made
               </button>
             </div>
-            <div className="field-hint">
-              The declaration says which of these is true, so a proof without sources states that plainly instead of leaving the
-              reviewer to guess.
-            </div>
-            {workingFiles === 'included' && !hasPsd && (
-              <div className="field-hint">
-                No layered source file is ticked, so the declaration will say this archive has none. Add PSDs under “Your files and
-                folders”, or switch to “Deleted or lost”.
-              </div>
-            )}
-          </div>
+            <div className="field-hint">The declaration says this archive has no layered files, and why if you tell it.</div>
+          </div>}
 
           <div className="field">
             <label>
@@ -482,8 +504,8 @@ function ProofStep() {
               placeholder={'Wallpaper: Midjourney v6 from my prompt, repainted in Photoshop\nIcons: generated with DALL·E, then redrawn in Illustrator'}
             />
             <div className="field-hint">
-              Disclosed to the reviewer in the declaration and SOURCES.txt, with the tools and what they made. Leave it empty if no
-              AI was used.
+              Say which elements were generated, with which tool, and what you changed. Printed in the declaration. If this is
+              empty and nothing else is disclosed, the declaration says no AI was used.
             </div>
           </div>
 
@@ -496,11 +518,10 @@ function ProofStep() {
               rows={3}
               value={processNote}
               onChange={(e) => usePublish.setState({ process: e.target.value })}
-              placeholder={'Drew the landscape in Procreate, built the icon tiles in Figma, exported the layered files to source/…'}
+              placeholder={'Drew the landscape in Procreate, built the icon tiles in Figma, kept the layers in Lockscreen.psd…'}
             />
             <div className="field-hint">
-              Printed in the declaration above the working files. Reviewers read this first, so say what you made, with what, and what
-              is in source/.
+              Printed at the top of the declaration. Say what you made, with which tools, and what your source files show.
             </div>
           </div>
 
@@ -515,41 +536,35 @@ function ProofStep() {
               onChange={(e) => usePublish.setState({ sources: e.target.value })}
               placeholder={'Background photo: Unsplash, https://unsplash.com/photos/…, Unsplash License (commercial use allowed)\nFont: Inter, SIL Open Font License 1.1'}
             />
-            <div className="field-hint">Also list anything you took from another theme; material the app recognises is added automatically above.</div>
+            <div className="field-hint">Give the website link: reviewers open it to check the licence. Also list anything you took from another theme; material the app recognises is added automatically.</div>
           </div>
 
           <div className="field">
             <div className="row">
-              <label className="field-label grow">The theme’s artwork at full resolution</label>
-              <span className="muted">{info ? `${plural(artTicked.length, 'image')}, ${formatBytes(artTicked.reduce((n, f) => n + f.size, 0))}` : ''}</span>
+              <label className="row grow">
+                <input type="checkbox" checked={withArtwork} onChange={(e) => usePublish.setState({ includeArtwork: e.target.checked })} />
+                Also include the theme’s images
+              </label>
+              {withArtwork && info && (
+                <span className="muted">
+                  {plural(artTicked.length, 'image')}, {formatBytes(artTicked.reduce((n, f) => n + f.size, 0))}
+                </span>
+              )}
             </div>
-            <ProofTree
-              entries={artwork}
-              excluded={excludedArtwork}
-              onToggle={(keys, include) => setProofIncluded('artwork', keys, include)}
-              empty="This theme has no images."
-            />
-          </div>
-
-          <div className="publish-checklist">
-            <div className={`publish-check ${hasPsd ? '' : 'is-suggested'}`}>
-              {hasPsd ? <CircleCheck className="ok" /> : <AlertTriangle className="warn" />}
-              <div className="grow">
-                <b>Source files</b>
-                <div className="muted">Layered PSD (or AI, Procreate, Figma…) files, sketches, work in progress. The strongest proof you made it.</div>
-              </div>
+            <div className="field-hint">
+              Xiaomi already has them in the theme, and they do not show who made it. Best left out when you have source files.
             </div>
-            <div className="publish-check">
-              <span className="publish-check-pad" />
-              <div className="grow muted">
-                If the design shows a real person: their signed image-consent form, plus a photo of you holding your photo ID.
-              </div>
-            </div>
+            {withArtwork && (
+              <ProofTree
+                entries={artwork}
+                excluded={excludedArtwork}
+                onToggle={(keys, include) => setProofIncluded('artwork', keys, include)}
+                empty="This theme has no images."
+              />
+            )}
           </div>
         </>
       )}
-
-      {files}
 
       <div className="row">
         <button className="btn btn-sm" onClick={() => void exportProof()}>

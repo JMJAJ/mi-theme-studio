@@ -685,6 +685,15 @@ export interface AiSettingsPatch {
   provider?: { id: string; baseUrl?: string; model?: string; apiKey?: string };
 }
 
+/** Claude Code or Codex on this PC. */
+export interface AiCliStatus {
+  /** Provider id. */
+  id: string;
+  installed: boolean;
+  signedIn: boolean;
+  message: string;
+}
+
 export interface AiProxyDetection {
   found: boolean;
   baseUrl: string | null;
@@ -705,6 +714,8 @@ export interface AiChatReply {
   toolCalls: AiToolCall[];
   finishReason: string | null;
   model: string | null;
+  /** Token counts, when the provider reports them. */
+  usage: { input: number; output: number } | null;
   cancelled: boolean;
 }
 

@@ -248,7 +248,7 @@ docs/                    format notes, architecture, device and store notes
 
 ## Built with
 
-[Tauri 2](https://tauri.app) · [Rust](https://www.rust-lang.org) · [React](https://react.dev) · [TypeScript](https://www.typescriptlang.org) · [CodeMirror](https://codemirror.net) · [scrcpy](https://github.com/Genymobile/scrcpy) (bundled for screen mirroring, Apache-2.0)
+[Tauri 2](https://tauri.app) · [Rust](https://www.rust-lang.org) · [React](https://react.dev) · [TypeScript](https://www.typescriptlang.org) · [CodeMirror](https://codemirror.net) · [scrcpy](https://github.com/Genymobile/scrcpy) (bundled for screen mirroring, Apache-2.0) · [Lobe Icons](https://github.com/lobehub/lobe-icons) (AI provider icons, MIT)
 
 ## Contributing
 

@@ -15,6 +15,8 @@
 
 pub mod adb;
 pub mod ai;
+pub mod ai_cli;
+pub mod ai_native;
 pub mod commands;
 pub mod designer;
 pub mod error;
@@ -203,6 +205,7 @@ pub fn run() {
             commands::ai_settings,
             commands::ai_settings_update,
             commands::ai_detect_aiproxy,
+            commands::ai_cli_status,
             commands::ai_models,
             commands::ai_chat,
             commands::ai_cancel,
@@ -228,6 +231,7 @@ pub fn run() {
         .expect("error while building Mi Theme Studio")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                ai_cli::end_all();
                 // Close a running scrcpy window with the app.
                 let state = app.state::<AppState>();
                 state::lock(&state.mirror).take();

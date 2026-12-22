@@ -204,7 +204,7 @@ fn run_inner(
     })
 }
 
-fn terminate(child: &mut std::process::Child, kill_tree: bool) {
+pub(crate) fn terminate(child: &mut std::process::Child, kill_tree: bool) {
     #[cfg(windows)]
     if kill_tree {
         use std::os::windows::process::CommandExt;

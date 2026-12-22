@@ -3,7 +3,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Bot,
-  Brain,
   Check,
   ChevronDown,
   ChevronUp,
@@ -34,7 +33,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { parseInline, parseMarkdown, type Inline } from '../../lib/markdown';
-import { providerPreset } from '../../lib/aiProviders';
 import { getState, setState, toast, updateLayout, useStore } from '../../state/store';
 import { goTo, openFile, revealInExplorer, revealInFile } from '../../state/actions';
 import {
@@ -47,17 +45,17 @@ import {
   openChat,
   rewindTo,
   setPermissionMode,
-  setReasoningEffort,
   sendMessage,
   stopAssistant,
   useAssistant,
   type ChatItem,
 } from '../../state/assistant';
 import { PERMISSION_INFO, PERMISSION_MODES, type PermissionMode } from '../../state/assistantPermissions';
-import { REASONING_EFFORTS, type ReasoningEffort } from '../../state/assistantReasoning';
+import { ModelPicker } from './ModelPicker';
 import { WRITE_TOOLS, type EditLocation } from '../../state/assistantTools';
 import { fileName } from '../../lib/paths';
 import { relativeTime } from '../../lib/format';
+import { formatTokens } from '../../lib/tokens';
 
 const openAiSettings = () => setState({ dialog: { type: 'settings', section: 'ai' } });
 
@@ -357,13 +355,14 @@ const SUGGESTIONS = [
 
 function Welcome({ onPick }: { onPick: (text: string) => void }) {
   const settings = useAssistant((s) => s.settings);
+  const clis = useAssistant((s) => s.clis);
   const project = useStore((s) => !!s.project);
   if (!isConfigured(settings)) {
     return (
       <div className="ai-welcome">
         <Sparkles className="ai-welcome-icon" />
         <h3>Set up the assistant</h3>
-        <p>Choose an AI provider in Settings. Pollinations works instantly with no key; AIProxy uses your local pool; NVIDIA, OpenRouter, Gemini and Groq have free keys.</p>
+        <p>Choose an AI provider in Settings. {clis?.some((c) => c.installed) && 'Claude Code or Codex on this PC can use the account you already have. '}Pollinations works instantly with no key; AIProxy uses your local pool; NVIDIA, OpenRouter, Gemini and Groq have free keys.</p>
         <button className="btn btn-primary" onClick={openAiSettings}>
           <Settings2 /> Open AI settings
         </button>
@@ -483,28 +482,6 @@ function PermissionPicker() {
   );
 }
 
-function ReasoningPicker() {
-  const effort = useAssistant((s) => s.reasoningEffort);
-  return (
-    <label
-      className="ai-reasoning-control"
-      title="Auto leaves reasoning to the model. Other levels are sent as reasoning_effort to compatible providers."
-    >
-      <Brain aria-hidden="true" />
-      <select
-        className="ai-reasoning-select"
-        aria-label="Reasoning effort"
-        value={effort}
-        onChange={(event) => setReasoningEffort(event.currentTarget.value as ReasoningEffort)}
-      >
-        {REASONING_EFFORTS.map((level) => (
-          <option key={level} value={level}>{level === 'auto' ? 'Auto' : level[0].toUpperCase() + level.slice(1)}</option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
 function Composer({ autoFocus }: { autoFocus?: boolean }) {
   const text = useAssistant((s) => s.draft);
   const setText = (draft: string) => useAssistant.setState({ draft });
@@ -541,8 +518,8 @@ function Composer({ autoFocus }: { autoFocus?: boolean }) {
         />
       <div className="ai-composer-foot">
         <PermissionPicker />
-        <ReasoningPicker />
         <span className="grow" />
+        <ModelPicker />
         {running ? (
           <button className="btn btn-icon ai-send" title="Stop" aria-label="Stop" onClick={stopAssistant}>
             <Square />
@@ -559,19 +536,6 @@ function Composer({ autoFocus }: { autoFocus?: boolean }) {
 
 // ---------- header ----------
 
-function ModelChip() {
-  const settings = useAssistant((s) => s.settings);
-  const active = settings?.active ?? '';
-  const preset = providerPreset(active);
-  const model = settings?.providers[active]?.model;
-  return (
-    <button className="ai-model" onClick={openAiSettings} title="Change provider and model (Settings → AI)">
-      <span className="ellipsis">{isConfigured(settings) ? model : 'Not set up'}</span>
-      {preset && <span className="faint ellipsis">{preset.label.replace(/ \(.*\)$/, '')}</span>}
-    </button>
-  );
-}
-
 function Header({ mode, history, onHistory }: { mode: 'side' | 'full'; history: boolean; onHistory: () => void }) {
   const hasItems = useAssistant((s) => s.items.length > 0);
   const phoneOpen = useStore((s) => s.layout.phone);
@@ -579,7 +543,6 @@ function Header({ mode, history, onHistory }: { mode: 'side' | 'full'; history: 
     <header className="ai-head">
       <Bot className="ai-head-icon" />
       <strong>Assistant</strong>
-      <ModelChip />
       <span className="grow" />
       <button
         className={`tb-icon ${phoneOpen ? 'is-on' : ''}`}
@@ -634,6 +597,21 @@ function Status() {
   return (
     <div className="ai-status">
       <Loader2 className="spin" /> {status}
+    </div>
+  );
+}
+
+function TokenCount() {
+  const usage = useAssistant((s) => s.usage);
+  const total = usage.input + usage.output;
+  if (!total) return null;
+  const n = (v: number) => v.toLocaleString('en-US');
+  return (
+    <div
+      className="ai-tokens"
+      title={`${n(usage.input)} sent and ${n(usage.output)} received in this chat. Every step sends the conversation again, so this grows faster than the chat.${usage.estimated ? ' The provider did not report every count, so part of this is estimated from text length.' : ''}`}
+    >
+      ≈ {formatTokens(total)} tokens used <span className="faint">· {formatTokens(usage.input)} in, {formatTokens(usage.output)} out</span>
     </div>
   );
 }
@@ -709,6 +687,7 @@ export function AssistantChat({ mode }: { mode: 'side' | 'full' }) {
           <div className="ai-foot">
             <Status />
             <Composer autoFocus={mode === 'full'} />
+            <TokenCount />
           </div>
         </>
       )}

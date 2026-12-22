@@ -2548,9 +2548,15 @@ pub async fn ai_detect_aiproxy(app: AppHandle) -> AppResult<crate::ai::AiProxyDe
     blocking(app, |state, app| crate::ai::detect_aiproxy(&state.paths.config, &user_agent(app))).await
 }
 
+/// Which AI programs (Claude Code, Codex) are installed and signed in.
 #[tauri::command]
-pub async fn ai_models(app: AppHandle) -> AppResult<Vec<String>> {
-    blocking(app, |state, app| crate::ai::models(&state.paths.config, &user_agent(app))).await
+pub async fn ai_cli_status(app: AppHandle) -> AppResult<Vec<crate::ai_cli::CliStatus>> {
+    blocking(app, |state, _| Ok(crate::ai_cli::status(&crate::ai::cli_folder(&state.paths.config)))).await
+}
+
+#[tauri::command]
+pub async fn ai_models(app: AppHandle, provider: Option<String>) -> AppResult<Vec<String>> {
+    blocking(app, move |state, app| crate::ai::models(&state.paths.config, provider.as_deref(), &user_agent(app))).await
 }
 
 /// Stream one chat completion; pieces arrive as `ai-stream` events.

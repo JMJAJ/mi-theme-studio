@@ -10,9 +10,6 @@
 .ai-head { display: flex; align-items: center; gap: 6px; height: 44px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line); flex: none; }
 .ai-head-icon { width: 17px; height: 17px; color: var(--accent); flex: none; }
 .ai-head strong { font-size: var(--fs-sm); font-weight: 600; }
-.ai-model { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 220px; height: 24px; margin-left: 4px; padding: 0 9px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-2); color: var(--text-2); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
-.ai-model:hover { border-color: var(--line-strong); color: var(--text); }
-.ai-model .faint { flex: none; max-width: 90px; }
 
 .ai-list { flex: 1; min-height: 0; overflow-y: auto; }
 .ai-list-inner { display: flex; flex-direction: column; gap: 10px; padding: 14px 14px 8px; }
@@ -109,12 +106,64 @@
 .ai-permission-options button svg { width: 17px; height: 17px; }
 .ai-permission-detail strong { display: block; margin-bottom: 2px; color: var(--text); font-size: var(--fs); font-weight: 600; }
 .ai-permission-detail p { color: var(--muted); font-size: var(--fs-sm); line-height: 1.45; }
-.ai-reasoning-control { display: inline-flex; align-items: center; gap: 4px; height: 29px; padding: 0 6px; border: 1px solid transparent; border-radius: 8px; color: var(--muted); font-size: var(--fs-xs); cursor: pointer; }
-.ai-reasoning-control:hover, .ai-reasoning-control:focus-within { background: var(--bg-3); color: var(--text); }
-.ai-reasoning-control > svg { width: 14px; height: 14px; flex: none; }
-.ai-reasoning-select { max-width: 66px; padding: 0 1px; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.ai-reasoning-select option { background: var(--bg-2); color: var(--text); }
-.ai-side .ai-model .faint { display: none; }
+.ai-composer { position: relative; }
+.ai-model-picker { display: flex; min-width: 0; }
+.ai-model-trigger { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 280px; height: 30px; padding: 0 10px; border: 0; border-radius: 9px; background: var(--bg-3); color: var(--text); font: inherit; font-size: var(--fs-xs); font-weight: 600; cursor: pointer; }
+.ai-model-trigger:hover, .ai-model-trigger[aria-expanded="true"] { background: var(--bg-4); }
+.ai-model-trigger svg { width: 15px; height: 15px; flex: none; color: var(--text); }
+.ai-model-trigger svg:last-child { width: 13px; height: 13px; color: var(--faint); transition: transform 0.12s; }
+.ai-model-trigger svg:last-child.is-open { transform: rotate(180deg); }
+.ai-model-effort { flex: none; color: var(--muted); font-weight: 500; }
+
+.ai-picker { position: absolute; z-index: 55; right: 0; bottom: calc(100% + 9px); width: min(640px, 100%); container-type: inline-size; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 14px; outline: 0; background: var(--bg-1); font-size: var(--fs-sm); }
+.ai-picker, .ai-picker:focus-visible { box-shadow: 0 18px 50px rgba(0, 0, 0, 0.62); }
+.ai-picker button { border: 0; background: transparent; font: inherit; cursor: pointer; }
+.ai-picker-body { display: grid; grid-template-columns: 48px minmax(0, 1fr) 176px; height: min(350px, calc(100vh - 220px)); }
+.ai-picker-rail { display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 0; padding: 8px 0; overflow: hidden auto; border-right: 1px solid var(--line); }
+.ai-picker .ai-picker-rail button { position: relative; display: grid; flex: none; place-items: center; width: 34px; height: 34px; border-radius: 9px; color: var(--muted); }
+.ai-picker .ai-picker-rail button:hover, .ai-picker .ai-picker-rail .is-selected { background: var(--bg-3); color: var(--text); }
+.ai-picker-rail .is-selected::after { content: ''; position: absolute; top: 8px; right: -7px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--accent); }
+.ai-picker-rail svg { width: 17px; height: 17px; }
+.ai-picker-rail .is-selected > .lucide-star { fill: currentColor; }
+.ai-picker-rail .ai-picker-add { margin-top: auto; }
+.ai-brand { flex: none; width: 17px; height: 17px; }
+.ai-provider-select { display: flex; align-items: center; gap: 9px; }
+.code-ai-model .ai-brand { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; }
+.ai-picker-models { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 8px; }
+.ai-picker-search { display: flex; flex: none; align-items: center; gap: 8px; height: 44px; margin: 0 4px; border-bottom: 1px solid var(--line-strong); color: var(--faint); }
+.ai-picker-search:focus-within { border-color: var(--accent); }
+.ai-picker-search svg { width: 15px; height: 15px; flex: none; }
+.ai-picker-search input, .ai-picker-search input:focus-visible { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; box-shadow: none; color: var(--text); font: inherit; }
+.ai-picker-list { flex: 1; min-height: 0; padding: 8px 0; overflow-y: auto; }
+.ai-picker-row { display: flex; align-items: center; height: 36px; padding-right: 7px; border-radius: 8px; }
+.ai-picker-row.is-cursor { background: var(--bg-3); }
+.ai-picker-model { display: flex; flex: 1; align-items: center; gap: 9px; min-width: 0; height: 100%; padding: 0 7px; border-radius: 8px; color: var(--text); text-align: left; }
+.ai-picker-model > svg:not(.ai-brand) { width: 14px; height: 14px; flex: none; color: var(--muted); }
+.ai-picker-star { display: grid; flex: none; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 6px; color: var(--faint); opacity: 0; }
+.ai-picker-star svg { width: 14px; height: 14px; }
+.ai-picker-row.is-cursor .ai-picker-star, .ai-picker-star:focus-visible, .ai-picker-star.is-on { opacity: 1; }
+.ai-picker-star.is-on { color: var(--warn); }
+.ai-picker-star.is-on svg { fill: currentColor; }
+.ai-picker-row kbd { flex: none; margin-left: 4px; }
+.ai-picker-empty { padding: 14px 8px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.ai-picker-reasoning { min-width: 0; min-height: 0; padding: 0 8px; overflow-y: auto; border-left: 1px solid var(--line); }
+.ai-picker-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 44px; margin: 0 4px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.ai-picker-title .faint { font-size: var(--fs-xs); }
+.ai-picker-levels { display: flex; flex-direction: column; padding: 8px 0; }
+.ai-picker-levels button { display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 8px; border-radius: 8px; color: var(--text); }
+.ai-picker .ai-picker-levels button:hover { background: var(--bg-3); }
+.ai-picker-levels svg { width: 14px; height: 14px; }
+/* Side panel: reasoning becomes a row under the models. */
+@container (max-width: 520px) {
+  .ai-picker-body { grid-template-columns: 44px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .ai-picker-reasoning { grid-column: 1 / -1; padding: 0 8px 8px; border-top: 1px solid var(--line); border-left: 0; }
+  .ai-picker-title { height: 32px; border-bottom: 0; }
+  .ai-picker-levels { flex-direction: row; gap: 3px; padding: 0; }
+  .ai-picker-levels button { flex: 1; justify-content: center; height: 30px; padding: 0 4px; }
+  .ai-picker .ai-picker-levels button[aria-pressed="true"] { background: var(--bg-4); }
+  .ai-picker-levels svg, .ai-picker-row kbd { display: none; }
+}
+.ai-tokens { padding: 6px 4px 0; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* Prompt opened from a code editor context menu. */
 .code-ai-backdrop { position: fixed; z-index: 75; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(0, 0, 0, 0.68); }

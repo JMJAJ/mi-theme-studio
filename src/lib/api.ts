@@ -45,7 +45,7 @@ import type { DeviceApp, IconPackImport, IconPackInfo, IconPackStyle, TryOnResul
   Settings,
   Slot,
   TextFile,
-  ValidationReport, StorePart, ProductKind, PhoneLiveState, AiSettings, AiSettingsPatch, AiProxyDetection, AiChatReply } from './types';
+  ValidationReport, StorePart, ProductKind, PhoneLiveState, AiSettings, AiSettingsPatch, AiProxyDetection, AiChatReply, AiCliStatus } from './types';
 
 export class ApiError extends Error {
   code: string;
@@ -229,7 +229,9 @@ export const api = {
   aiSettings: () => call<AiSettings>('ai_settings'),
   aiSettingsUpdate: (patch: AiSettingsPatch) => call<AiSettings>('ai_settings_update', { patch }),
   aiDetectAiproxy: () => call<AiProxyDetection>('ai_detect_aiproxy'),
-  aiModels: () => call<string[]>('ai_models'),
+  aiCliStatus: () => call<AiCliStatus[]>('ai_cli_status'),
+  /** Models of one provider, or of the active one. */
+  aiModels: (provider?: string) => call<string[]>('ai_models', { provider }),
   /** Streams `ai-stream` events tagged with requestId while it runs. */
   aiChat: (requestId: string, body: object) => call<AiChatReply>('ai_chat', { requestId, body }),
   aiCancel: (requestId: string) => call<void>('ai_cancel', { requestId }),

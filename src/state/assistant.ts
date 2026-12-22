@@ -3,15 +3,16 @@
 import { create } from 'zustand';
 import { listen } from '@tauri-apps/api/event';
 import { api, errorCode, errorMessage, newOpId } from '../lib/api';
-import type { AiSettings, AiSettingsPatch, AiStreamDelta, AiToolCall } from '../lib/types';
+import type { AiCliStatus, AiSettings, AiSettingsPatch, AiStreamDelta, AiToolCall } from '../lib/types';
 import { chatModels, providerPreset } from '../lib/aiProviders';
-import { confirmDialog, getState as appState, setState as setAppState, updateLayout } from './store';
+import { toast, confirmDialog, getState as appState, setState as setAppState, updateLayout } from './store';
 import { historyGoto } from './actions';
 import type { ProjectSnapshot } from '../lib/types';
 import { WRITE_TOOLS, runTool, toolLabel, toolsForPermissionMode, type EditLocation, type Proposal } from './assistantTools';
 import { trimmed, withAppState, type ApiMessage } from './assistantHistory';
 import { THEME_KNOWLEDGE, themeContext } from './assistantContext';
 import { DEFAULT_PERMISSION_MODE, isPermissionMode, PERMISSION_INFO, type PermissionMode } from './assistantPermissions';
+import { addUsage, NO_USAGE, readUsage, type TokenUsage } from '../lib/tokens';
 import { DEFAULT_REASONING_EFFORT, isReasoningEffort, type ReasoningEffort } from './assistantReasoning';
 
 export type ChatItem =
@@ -54,11 +55,27 @@ export interface ChatSummary {
   project?: string;
 }
 
+export interface FavoriteModel {
+  provider: string;
+  model: string;
+}
+
+interface ModelList {
+  models: string[];
+  loading: boolean;
+  error: string | null;
+}
+
 interface AssistantState {
   settings: AiSettings | null;
+  /** Claude Code and Codex on this PC; null until checked. */
+  clis: AiCliStatus[] | null;
   models: string[];
   modelsLoading: boolean;
   modelsError: string | null;
+  /** Models per provider, for the picker in the message box. */
+  modelLists: Record<string, ModelList>;
+  favoriteModels: FavoriteModel[];
   /** The open conversation and the saved ones, newest first. */
   chatId: string;
   chats: ChatSummary[];
@@ -76,15 +93,20 @@ interface AssistantState {
   permissionModeExplicit: boolean;
   /** Requested model reasoning effort for this chat; Auto leaves the provider default. */
   reasoningEffort: ReasoningEffort;
+  /** Tokens used by this chat so far. */
+  usage: TokenUsage;
 }
 
 const OLD_CHAT_KEY = 'mts.assistant.chat.v1';
+const FAVORITES_KEY = 'mts.assistant.favoriteModels.v1';
 const INDEX_KEY = 'mts.assistant.chats.v2';
 const chatKey = (id: string) => `mts.assistant.chat.v2.${id}`;
 const MAX_CHATS = 60;
 const MAX_STEPS = 30;
+/** Claude Code and Codex return one step per tool call, so a turn has more of them. */
+const MAX_CLI_STEPS = 120;
 
-type SavedChat = Pick<AssistantState, 'items' | 'messages'> & { permissionMode?: PermissionMode; reasoningEffort?: ReasoningEffort };
+type SavedChat = Pick<AssistantState, 'items' | 'messages'> & { permissionMode?: PermissionMode; reasoningEffort?: ReasoningEffort; usage?: TokenUsage };
 
 const newChatId = () => `chat${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -97,15 +119,15 @@ function readJson<T>(key: string): T | null {
   }
 }
 
-function readChat(id: string): Pick<AssistantState, 'items' | 'messages' | 'permissionMode' | 'permissionModeExplicit' | 'reasoningEffort'> {
+function readChat(id: string): Pick<AssistantState, 'items' | 'messages' | 'permissionMode' | 'permissionModeExplicit' | 'reasoningEffort' | 'usage'> {
   const saved = readJson<SavedChat>(chatKey(id));
-  if (!saved) return { items: [], messages: [], permissionMode: DEFAULT_PERMISSION_MODE, permissionModeExplicit: false, reasoningEffort: DEFAULT_REASONING_EFFORT };
+  if (!saved) return { items: [], messages: [], permissionMode: DEFAULT_PERMISSION_MODE, permissionModeExplicit: false, reasoningEffort: DEFAULT_REASONING_EFFORT, usage: NO_USAGE };
   // A reload ends any run: unfinished steps cannot resume.
   const items = (saved.items ?? []).map((i): ChatItem => (i.role === 'tool' && (i.status === 'running' || i.status === 'pending') ? { ...i, status: 'declined' } : i.role === 'assistant' ? { ...i, streaming: false } : i));
   const savedMode = saved.permissionMode;
   const explicit = isPermissionMode(savedMode);
   const reasoningEffort = isReasoningEffort(saved.reasoningEffort) ? saved.reasoningEffort : DEFAULT_REASONING_EFFORT;
-  return { items, messages: saved.messages ?? [], permissionMode: explicit ? savedMode : DEFAULT_PERMISSION_MODE, permissionModeExplicit: explicit, reasoningEffort };
+  return { items, messages: saved.messages ?? [], permissionMode: explicit ? savedMode : DEFAULT_PERMISSION_MODE, permissionModeExplicit: explicit, reasoningEffort, usage: readUsage(saved.usage) };
 }
 
 function chatTitle(items: ChatItem[]): string {
@@ -114,7 +136,7 @@ function chatTitle(items: ChatItem[]): string {
   return text.length > 80 ? `${text.slice(0, 79)}…` : text || 'New chat';
 }
 
-function loadChats(): Pick<AssistantState, 'chatId' | 'chats' | 'items' | 'messages' | 'permissionMode' | 'permissionModeExplicit' | 'reasoningEffort'> {
+function loadChats(): Pick<AssistantState, 'chatId' | 'chats' | 'items' | 'messages' | 'permissionMode' | 'permissionModeExplicit' | 'reasoningEffort' | 'usage'> {
   let chats = readJson<ChatSummary[]>(INDEX_KEY) ?? [];
   // Move the single chat older versions kept into the list.
   const old = readJson<SavedChat>(OLD_CHAT_KEY);
@@ -134,16 +156,24 @@ function loadChats(): Pick<AssistantState, 'chatId' | 'chats' | 'items' | 'messa
   const last = chats[0];
   return last
     ? { chatId: last.id, chats, ...readChat(last.id) }
-    : { chatId: newChatId(), chats, items: [], messages: [], permissionMode: DEFAULT_PERMISSION_MODE, permissionModeExplicit: false, reasoningEffort: DEFAULT_REASONING_EFFORT };
+    : { chatId: newChatId(), chats, items: [], messages: [], permissionMode: DEFAULT_PERMISSION_MODE, permissionModeExplicit: false, reasoningEffort: DEFAULT_REASONING_EFFORT, usage: NO_USAGE };
 }
 
 const initialChats = loadChats();
 
+function loadFavorites(): FavoriteModel[] {
+  const saved = readJson<FavoriteModel[]>(FAVORITES_KEY);
+  return Array.isArray(saved) ? saved.filter((f) => typeof f?.provider === 'string' && typeof f?.model === 'string') : [];
+}
+
 export const useAssistant = create<AssistantState>(() => ({
   settings: null,
+  clis: null,
   models: [],
   modelsLoading: false,
   modelsError: null,
+  modelLists: {},
+  favoriteModels: loadFavorites(),
   ...initialChats,
   draft: '',
   running: false,
@@ -184,7 +214,7 @@ function saveChat(s: AssistantState = get()) {
   }
   // `items` is what the person sees; `messages` is only for the model, and storing old
   // results whole would push other chats out of the browser's few megabytes.
-  const data = JSON.stringify({ items: s.items.slice(-400), messages: trimmed(s.messages), reasoningEffort: s.reasoningEffort, ...(s.permissionModeExplicit ? { permissionMode: s.permissionMode } : {}) });
+  const data = JSON.stringify({ items: s.items.slice(-400), messages: trimmed(s.messages), reasoningEffort: s.reasoningEffort, usage: s.usage, ...(s.permissionModeExplicit ? { permissionMode: s.permissionMode } : {}) });
   // A huge chat simply is not remembered.
   if (data.length > 3_000_000) return;
   const previous = s.chats.find((c) => c.id === s.chatId);
@@ -230,6 +260,7 @@ export async function loadAiSettings() {
   try {
     const settings = await api.aiSettings();
     set({ settings });
+    if (!get().clis) void checkClis();
     // Carry forward the previous global auto-apply preference for old chats that
     // do not have a saved per-chat permission level yet.
     if (settings.autoApply && !get().permissionModeExplicit) setPermissionMode('workspace');
@@ -237,6 +268,19 @@ export async function loadAiSettings() {
   } catch {
     return null;
   }
+}
+
+let cliCheck: Promise<void> | null = null;
+/** Look for Claude Code and Codex, and whether they are signed in. */
+export function checkClis(): Promise<void> {
+  cliCheck ??= api
+    .aiCliStatus()
+    .then((clis) => set({ clis: clis ?? [] }))
+    .catch(() => set({ clis: [] }))
+    .finally(() => {
+      cliCheck = null;
+    });
+  return cliCheck;
 }
 
 export async function updateAiSettings(patch: AiSettingsPatch) {
@@ -251,6 +295,44 @@ export function setPermissionMode(permissionMode: PermissionMode) {
 
 export function setReasoningEffort(reasoningEffort: ReasoningEffort) {
   set({ reasoningEffort });
+}
+
+/** Load a provider's models without switching to it. */
+export async function loadProviderModels(id: string) {
+  const put = (patch: Partial<ModelList>) =>
+    set((s) => ({ modelLists: { ...s.modelLists, [id]: { ...(s.modelLists[id] ?? { models: [], loading: false, error: null }), ...patch } } }));
+  if (get().modelLists[id]?.loading) return;
+  put({ loading: true, error: null });
+  try {
+    put({ models: chatModels(await api.aiModels(id)), loading: false });
+  } catch (error) {
+    put({ loading: false, error: errorMessage(error) });
+  }
+}
+
+/** Use a model for the next request, switching provider if needed. */
+export async function chooseModel(provider: string, model: string) {
+  const switched = get().settings?.active !== provider;
+  try {
+    await updateAiSettings({ active: provider, provider: { id: provider, model } });
+  } catch (error) {
+    toast('error', `Change model: ${errorMessage(error)}`);
+    return;
+  }
+  // The new model may support tools even if the last one did not.
+  set({ noTools: false, ...(switched ? { models: get().modelLists[provider]?.models ?? [], modelsError: null } : {}) });
+}
+
+export function toggleFavoriteModel(provider: string, model: string) {
+  const all = get().favoriteModels;
+  const rest = all.filter((f) => f.provider !== provider || f.model !== model);
+  const favoriteModels = rest.length === all.length ? [...all, { provider, model }] : rest;
+  set({ favoriteModels });
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(favoriteModels));
+  } catch {
+    /* ignore */
+  }
 }
 
 /** Switch provider, filling in its preset address and model the first time. */
@@ -299,10 +381,19 @@ export function activeModel(): string {
 }
 
 export function isConfigured(s: AiSettings | null = get().settings): boolean {
-  if (!s?.active) return false;
-  const p = s.providers[s.active];
-  if (!p?.baseUrl || !p.model) return false;
-  return !providerPreset(s.active)?.needsKey || p.hasKey;
+  return !!s?.active && !!s.providers[s.active]?.model && isProviderReady(s, s.active);
+}
+
+/** The provider has an address, and a key if it needs one; a program is installed and signed in. */
+export function isProviderReady(s: AiSettings, id: string): boolean {
+  if (providerPreset(id)?.cli) {
+    const clis = get().clis;
+    // Not checked yet: trust the earlier choice. The backend says so if it is gone.
+    if (!clis) return s.active === id;
+    return clis.some((c) => c.id === id && c.installed && c.signedIn);
+  }
+  const p = s.providers[id];
+  return !!p?.baseUrl && (!providerPreset(id)?.needsKey || p.hasKey);
 }
 
 // ---- conversation ----
@@ -429,16 +520,33 @@ export function sendMessage(text: string): boolean {
   return true;
 }
 
+/** Providers known to accept `stream_options`; a strict unknown server could refuse the request. */
+const REPORTS_USAGE = new Set(['aiproxy', 'nvidia', 'openrouter', 'gemini', 'groq', 'ollama']);
+
 async function runTurn(content: string) {
   if (get().running) return;
   ensureListener();
   stopped = false;
   const reasoningEffort = get().reasoningEffort;
+  // A turn of Claude Code or Codex stays open between steps; one per provider used.
+  const turn = newOpId('turn');
+  const sessions = new Set<string>();
   pushItem({ id: itemId(), role: 'user', text: content, at: Date.now(), checkpoint: checkpointNow() ?? undefined, msgIndex: get().messages.length });
   set((s) => ({ messages: [...s.messages, { role: 'user', content }], running: true, status: 'Thinking…' }));
 
   try {
-    for (let step = 0; step < MAX_STEPS && !stopped; step++) {
+    for (let step = 0; !stopped; step++) {
+      const active = get().settings?.active ?? '';
+      const maxSteps = providerPreset(active)?.cli ? MAX_CLI_STEPS : MAX_STEPS;
+      if (step >= maxSteps) {
+        pushItem({ id: itemId(), role: 'error', text: `Stopped after ${maxSteps} steps. Say "continue" to let it keep going.` });
+        break;
+      }
+      const session = providerPreset(active)?.cli ? `${turn}-${active}` : null;
+      // An open turn has already seen the app state; it only needs the results.
+      const resumed = !!session && sessions.has(session);
+      if (session) sessions.add(session);
+      const history = trimmed(get().messages);
       const answerId = itemId();
       pushItem({ id: answerId, role: 'assistant', text: '', reasoning: '', streaming: true });
       streamTarget = answerId;
@@ -447,9 +555,11 @@ async function runTurn(content: string) {
       const availableTools = toolsForPermissionMode(permissionMode);
       const useTools = !get().noTools && availableTools.length > 0;
       const body = {
-        messages: [{ role: 'system', content: systemPrompt() }, ...withAppState(trimmed(get().messages), await themeContext())],
+        messages: [{ role: 'system', content: systemPrompt() }, ...(resumed ? history : withAppState(history, await themeContext()))],
+        ...(session ? { session } : {}),
         ...(useTools ? { tools: availableTools } : {}),
         ...(reasoningEffort === 'auto' ? {} : { reasoning_effort: reasoningEffort }),
+        ...(REPORTS_USAGE.has(active) ? { stream_options: { include_usage: true } } : {}),
       };
       let reply;
       try {
@@ -464,6 +574,9 @@ async function runTurn(content: string) {
         }
         throw error;
       }
+      const received = reply.content.length + reply.reasoning.length + reply.toolCalls.reduce((n, c) => n + c.name.length + c.arguments.length, 0);
+      const usage = addUsage(get().usage, reply.usage, JSON.stringify(body).length, received);
+      set({ usage });
       // Stream events can trail the reply; the reply is the full text.
       patchItem(answerId, { text: reply.content, reasoning: reply.reasoning, streaming: false, model: reply.model ?? undefined } as Partial<ChatItem>);
       if (!reply.content && !reply.reasoning && (reply.cancelled || reply.toolCalls.length)) set((s) => ({ items: s.items.filter((i) => i.id !== answerId) }));
@@ -501,12 +614,12 @@ async function runTurn(content: string) {
         set((s) => ({ messages: [...s.messages, { role: 'tool', tool_call_id: call.id, content: outcome.result }] }));
       }
       set({ status: 'Thinking…' });
-      if (step === MAX_STEPS - 1) pushItem({ id: itemId(), role: 'error', text: `Stopped after ${MAX_STEPS} steps. Say "continue" to let it keep going.` });
     }
   } catch (error) {
     pushItem({ id: itemId(), role: 'error', text: errorMessage(error) });
     set((s) => ({ items: s.items.filter((i) => !(i.role === 'assistant' && i.streaming && !i.text)) }));
   } finally {
+    for (const session of sessions) void api.aiCancel(session).catch(() => undefined);
     currentRequest = null;
     streamTarget = null;
     set((s) => ({ running: false, status: null, items: s.items.map((i) => (i.role === 'assistant' && i.streaming ? { ...i, streaming: false } : i)) }));
@@ -538,7 +651,7 @@ async function whenIdle() {
   });
 }
 
-const emptyChat = () => ({ chatId: newChatId(), items: [], messages: [], noTools: false, status: null, permissionMode: DEFAULT_PERMISSION_MODE, permissionModeExplicit: true, reasoningEffort: DEFAULT_REASONING_EFFORT });
+const emptyChat = () => ({ chatId: newChatId(), items: [], messages: [], noTools: false, status: null, permissionMode: DEFAULT_PERMISSION_MODE, permissionModeExplicit: true, reasoningEffort: DEFAULT_REASONING_EFFORT, usage: NO_USAGE });
 
 export async function newChat() {
   await whenIdle();

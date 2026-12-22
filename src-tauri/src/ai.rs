@@ -1,9 +1,13 @@
-//! AI assistant client: one OpenAI-compatible chat client for every provider
+//! AI assistant client: one OpenAI-compatible chat client for most providers
 //! (a local CLIProxyAPI/AIProxy pool, Ollama, free hosted APIs, or any custom
-//! endpoint). The agent loop and its tools live in the UI; this module only
-//! keeps provider settings (API keys never leave the backend), lists models,
-//! and streams one chat completion at a time back to the window.
+//! endpoint). OpenAI and Anthropic themselves are reached through their own APIs
+//! (`ai_native`), and Claude Code and Codex as installed programs (`ai_cli`).
+//! The agent loop and its tools live in the UI; this module only keeps provider
+//! settings (API keys never leave the backend), lists models, and streams one
+//! chat completion at a time back to the window.
 
+use crate::ai_cli::{self, Cli};
+use crate::ai_native::{self, AnthropicStream};
 use crate::error::{AppError, AppResult};
 use crate::storage::atomic_write;
 use serde::{Deserialize, Serialize};
@@ -180,15 +184,49 @@ pub fn update_settings(config: &Path, patch: AiSettingsPatch) -> AppResult<AiSet
     })
 }
 
-fn active_provider(config: &Path) -> AppResult<Provider> {
+/// How a provider is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Api {
+    /// `/chat/completions`, spoken by almost everyone.
+    Chat,
+    /// OpenAI's `/responses`.
+    Responses,
+    /// Anthropic's `/messages`.
+    Anthropic,
+    /// A program on this PC.
+    Cli(Cli),
+}
+
+impl Api {
+    fn of(id: &str) -> Api {
+        match id {
+            "openai" => Api::Responses,
+            "anthropic" => Api::Anthropic,
+            _ => Cli::from_id(id).map_or(Api::Chat, Api::Cli),
+        }
+    }
+}
+
+/// Where Claude Code and Codex are run.
+pub fn cli_folder(config: &Path) -> PathBuf {
+    config.join("ai-cli")
+}
+
+/// The provider with this id, or the active one.
+fn find_provider(config: &Path, id: Option<&str>) -> AppResult<(Api, Provider)> {
     with_settings(config, |s| {
-        let provider = s.providers.get(&s.active).cloned().ok_or_else(|| {
-            AppError::new("ai_setup", "Choose an AI provider in the assistant settings first.")
-        })?;
-        if provider.base_url.is_empty() {
+        let id = id.unwrap_or(&s.active);
+        let api = Api::of(id);
+        let provider = match (s.providers.get(id), api) {
+            (Some(provider), _) => provider.clone(),
+            // Needs no settings.
+            (None, Api::Cli(_)) => Provider::default(),
+            (None, _) => return Err(AppError::new("ai_setup", "Choose an AI provider in the assistant settings first.")),
+        };
+        if provider.base_url.is_empty() && !matches!(api, Api::Cli(_)) {
             return Err(AppError::new("ai_setup", "The AI provider has no API address set."));
         }
-        Ok(provider)
+        Ok((api, provider))
     })
 }
 
@@ -240,7 +278,7 @@ pub fn detect_aiproxy(config: &Path, user_agent: &str) -> AppResult<AiProxyDetec
         },
     )?;
     let provider = Provider { base_url: base_url.clone(), model: String::new(), api_key: Some(key) };
-    match fetch_models(&provider, user_agent) {
+    match fetch_models(Api::Chat, &provider, user_agent) {
         Ok(models) => Ok(AiProxyDetection {
             found: true,
             base_url: Some(base_url),
@@ -272,8 +310,19 @@ fn agent(user_agent: &str, stream: bool) -> ureq::Agent {
         .into()
 }
 
-fn bearer(provider: &Provider) -> Option<String> {
-    provider.api_key.as_deref().filter(|k| !k.is_empty()).map(|k| format!("Bearer {k}"))
+fn authorize<B>(mut request: ureq::RequestBuilder<B>, api: Api, provider: &Provider) -> ureq::RequestBuilder<B> {
+    let key = provider.api_key.as_deref().filter(|k| !k.is_empty());
+    if api == Api::Anthropic {
+        request = request.header("anthropic-version", ai_native::ANTHROPIC_VERSION);
+        return match key {
+            Some(key) => request.header("x-api-key", key),
+            None => request,
+        };
+    }
+    match key {
+        Some(key) => request.header("Authorization", format!("Bearer {key}")),
+        None => request,
+    }
 }
 
 /// Pull a readable message out of an error body (OpenAI style or plain text).
@@ -308,12 +357,11 @@ fn network_error(e: ureq::Error) -> AppError {
     AppError::new("network", format!("Could not reach the AI provider: {e}"))
 }
 
-pub fn fetch_models(provider: &Provider, user_agent: &str) -> AppResult<Vec<String>> {
-    let mut request = agent(user_agent, false).get(format!("{}/models", provider.base_url)).header("Accept", "application/json");
-    if let Some(auth) = bearer(provider) {
-        request = request.header("Authorization", auth);
-    }
-    let mut response = request.call().map_err(network_error)?;
+fn fetch_models(api: Api, provider: &Provider, user_agent: &str) -> AppResult<Vec<String>> {
+    // Anthropic sends 20 at a time unless asked for more.
+    let query = if api == Api::Anthropic { "?limit=1000" } else { "" };
+    let request = agent(user_agent, false).get(format!("{}/models{query}", provider.base_url)).header("Accept", "application/json");
+    let mut response = authorize(request, api, provider).call().map_err(network_error)?;
     if !response.status().is_success() {
         return Err(AppError::new("ai_http", read_error(&mut response)));
     }
@@ -324,6 +372,13 @@ pub fn fetch_models(provider: &Provider, user_agent: &str) -> AppResult<Vec<Stri
         .read_to_string()
         .map_err(|e| AppError::new("network", format!("Could not read the model list: {e}")))?;
     let value: Value = serde_json::from_str(&body).map_err(|_| AppError::new("ai_http", "The model list was not JSON."))?;
+    let mut value = value;
+    if api == Api::Responses {
+        // OpenAI lists them in no useful order: newest first.
+        if let Some(list) = value["data"].as_array_mut() {
+            list.sort_by_key(|m| std::cmp::Reverse(m["created"].as_i64().unwrap_or(0)));
+        }
+    }
     Ok(parse_models(&value))
 }
 
@@ -349,8 +404,12 @@ pub fn parse_models(value: &Value) -> Vec<String> {
     out
 }
 
-pub fn models(config: &Path, user_agent: &str) -> AppResult<Vec<String>> {
-    fetch_models(&active_provider(config)?, user_agent)
+/// Models of one provider, or of the active one.
+pub fn models(config: &Path, provider: Option<&str>, user_agent: &str) -> AppResult<Vec<String>> {
+    match find_provider(config, provider)? {
+        (Api::Cli(cli), _) => ai_cli::models(cli, &cli_folder(config)),
+        (api, provider) => fetch_models(api, &provider, user_agent),
+    }
 }
 
 // ----- chat ----------------------------------------------------------------------
@@ -363,6 +422,22 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+}
+
+/// `usage` of a chunk or completion. Some servers leave thinking out of
+/// `completion_tokens` but count it in `total_tokens`.
+fn parse_usage(chunk: &Value) -> Option<Usage> {
+    let usage = chunk.get("usage")?;
+    let count = |key: &str| usage.get(key).and_then(Value::as_u64);
+    let input = count("prompt_tokens")?;
+    let output = count("completion_tokens").unwrap_or(0).max(count("total_tokens").unwrap_or(0).saturating_sub(input));
+    (input + output > 0).then_some(Usage { input, output })
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatReply {
@@ -371,6 +446,8 @@ pub struct ChatReply {
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: Option<String>,
     pub model: Option<String>,
+    /// Token counts, when the provider reports them.
+    pub usage: Option<Usage>,
     pub cancelled: bool,
 }
 
@@ -385,7 +462,11 @@ pub struct StreamDelta {
     pub tool: Option<String>,
 }
 
+/// Stop a request, or end a turn of Claude Code or Codex by its session id.
 pub fn cancel(request_id: &str) {
+    if ai_cli::end(request_id) {
+        return;
+    }
     let mut guard = CANCELLED.lock().unwrap_or_else(|e| e.into_inner());
     guard.get_or_insert_with(HashSet::new).insert(request_id.to_string());
 }
@@ -407,6 +488,10 @@ impl Assembler {
     pub fn push(&mut self, chunk: &Value) -> (Option<String>, Option<String>, Option<String>) {
         if let Some(model) = chunk.get("model").and_then(Value::as_str) {
             self.reply.model.get_or_insert_with(|| model.to_string());
+        }
+        // Sent once at the end (without choices), or as a running total.
+        if let Some(usage) = parse_usage(chunk) {
+            self.reply.usage = Some(usage);
         }
         let Some(choice) = chunk.get("choices").and_then(|c| c.get(0)) else {
             return (None, None, None);
@@ -485,7 +570,7 @@ pub fn chat(
     mut on_delta: impl FnMut(StreamDelta),
 ) -> AppResult<ChatReply> {
     take_cancelled(request_id);
-    let provider = active_provider(config)?;
+    let (api, provider) = find_provider(config, None)?;
     let Some(object) = body.as_object_mut() else {
         return Err(AppError::invalid("Invalid chat request."));
     };
@@ -498,20 +583,26 @@ pub fn chat(
         }
         object.insert("model".into(), json!(provider.model));
     }
+    if let Api::Cli(cli) = api {
+        let model = body["model"].as_str().unwrap_or_default().to_string();
+        return ai_cli::chat(cli, &cli_folder(config), &model, request_id, &body, None, &|| take_cancelled(request_id), &mut on_delta);
+    }
     object.insert("stream".into(), json!(true));
     if object.get("tools").is_some_and(|t| t.as_array().is_some_and(Vec::is_empty)) {
         object.remove("tools");
     }
+    let (path, body) = match api {
+        Api::Responses => ("responses", ai_native::responses_request(&body)),
+        Api::Anthropic => ("messages", ai_native::anthropic_request(&body)),
+        _ => ("chat/completions", body),
+    };
     let payload = serde_json::to_vec(&body).map_err(|e| AppError::invalid(e.to_string()))?;
 
-    let mut request = agent(user_agent, true)
-        .post(format!("{}/chat/completions", provider.base_url))
+    let request = agent(user_agent, true)
+        .post(format!("{}/{path}", provider.base_url))
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream");
-    if let Some(auth) = bearer(&provider) {
-        request = request.header("Authorization", auth);
-    }
-    let mut response = request.send(&payload[..]).map_err(network_error)?;
+    let mut response = authorize(request, api, &provider).send(&payload[..]).map_err(network_error)?;
     if !response.status().is_success() {
         return Err(AppError::new("ai_http", read_error(&mut response)));
     }
@@ -547,6 +638,7 @@ pub fn chat(
 
     let mut lines = BufReader::new(reader);
     let mut line = String::new();
+    let mut anthropic = AnthropicStream::default();
     loop {
         if take_cancelled(request_id) {
             let mut reply = assembler.finish();
@@ -565,7 +657,13 @@ pub fn chat(
         if data == "[DONE]" {
             break;
         }
-        let Ok(chunk) = serde_json::from_str::<Value>(data) else { continue };
+        let Ok(event) = serde_json::from_str::<Value>(data) else { continue };
+        let chunk = match api {
+            Api::Responses => ai_native::responses_chunk(&event),
+            Api::Anthropic => anthropic.chunk(&event),
+            _ => Some(event),
+        };
+        let Some(chunk) = chunk else { continue };
         if let Some(error) = chunk.get("error") {
             return Err(AppError::new("ai_http", error_text(200, &json!({ "error": error }).to_string())));
         }
@@ -602,6 +700,15 @@ mod tests {
         assert_eq!(reply.content, "Done");
         assert_eq!(reply.reasoning, "think");
         assert!(reply.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn keeps_the_last_reported_usage() {
+        let mut a = Assembler::default();
+        a.push(&json!({"choices":[{"delta":{"content":"Hi"}}],"usage":null}));
+        assert_eq!(a.reply.usage, None);
+        a.push(&json!({"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":130}}));
+        assert_eq!(a.finish().usage, Some(Usage { input: 100, output: 30 }));
     }
 
     #[test]

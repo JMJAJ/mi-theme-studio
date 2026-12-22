@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowUp, FileCode2, Sparkles, X } from 'lucide-react';
 import { providerPreset } from '../../lib/aiProviders';
+import { ModelIcon } from './ProviderIcon';
 import { askAssistant, useAssistant } from '../../state/assistant';
 import { setState } from '../../state/store';
 
@@ -98,6 +99,7 @@ export function CodePrompt({ reference, onClose }: { reference: CodeReference; o
           <div className="code-ai-foot">
             <span className="code-ai-assistant"><Sparkles aria-hidden="true" /> Mi Theme Studio Assistant</span>
             <button className="code-ai-model" type="button" title="Change AI provider or model" onClick={() => setState({ dialog: { type: 'settings', section: 'ai' } })}>
+              {model && preset && <ModelIcon provider={preset.id} model={model} />}
               {model || 'Set up AI'}{preset && ` · ${preset.label.replace(/ \(.*\)$/, '')}`}
             </button>
             <span className="code-ai-hint">Enter to send · Shift+Enter for a new line</span>

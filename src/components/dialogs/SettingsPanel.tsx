@@ -12,7 +12,8 @@ import { checkForUpdate, installUpdate, useUpdater } from '../../state/updater';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { AI_PROVIDERS, providerPreset } from '../../lib/aiProviders';
 import { errorMessage } from '../../lib/api';
-import { chooseProvider, detectAiproxy, isConfigured, loadAiSettings, refreshModels, updateAiSettings, useAssistant } from '../../state/assistant';
+import { ProviderIcon } from '../assistant/ProviderIcon';
+import { checkClis, chooseProvider, detectAiproxy, isConfigured, loadAiSettings, refreshModels, updateAiSettings, useAssistant } from '../../state/assistant';
 
 export type SettingsSection = 'general' | 'appearance' | 'phone' | 'store' | 'ai' | 'keys' | 'about';
 
@@ -21,7 +22,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: LucideIcon; keywords
   { id: 'appearance', label: 'Appearance', icon: Palette, keywords: 'zoom size scale interface layout phone panel' },
   { id: 'phone', label: 'Phone', icon: Smartphone, keywords: 'adb device mirror scrcpy usb' },
   { id: 'store', label: 'Theme store', icon: ShoppingBag, keywords: 'region free paid downloads catalog' },
-  { id: 'ai', label: 'AI assistant', icon: Bot, keywords: 'ai assistant chat model provider api key openai aiproxy cliproxy nvidia nim openrouter gemini groq ollama pollinations llm' },
+  { id: 'ai', label: 'AI assistant', icon: Bot, keywords: 'ai assistant chat model provider api key openai chatgpt codex anthropic claude subscription plan aiproxy cliproxy nvidia nim openrouter gemini groq ollama pollinations llm' },
   { id: 'keys', label: 'Keyboard shortcuts', icon: Keyboard, keywords: 'shortcuts keys keybindings hotkeys group ungroup lock screen editor nudge' },
   { id: 'about', label: 'About', icon: Info, keywords: 'version license credits scrcpy' },
 ];
@@ -292,6 +293,7 @@ function AiSection() {
   const models = useAssistant((s) => s.models);
   const modelsLoading = useAssistant((s) => s.modelsLoading);
   const modelsError = useAssistant((s) => s.modelsError);
+  const clis = useAssistant((s) => s.clis);
   const [key, setKey] = useState('');
   const [note, setNote] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -305,6 +307,8 @@ function AiSection() {
     void loadAiSettings().then((s) => {
       if (s?.active && isConfigured(s)) void refreshModels();
     });
+    // The person may have installed one or signed in since the last check.
+    if (useAssistant.getState().clis) void checkClis();
   }, []);
   useEffect(() => {
     setUrl(provider?.baseUrl ?? '');
@@ -325,6 +329,8 @@ function AiSection() {
     }
   };
   if (!settings) return null;
+  const cli = preset?.cli ? clis?.find((c) => c.id === active) : undefined;
+  const shown = AI_PROVIDERS.filter((p) => !p.cli || p.id === active || clis?.some((c) => c.id === p.id && c.installed));
   const options = model && !models.includes(model) ? [model, ...models] : models;
   const saveKey = () =>
     void run(async () => {
@@ -337,16 +343,35 @@ function AiSection() {
   return (
     <>
       <Group title="Provider">
-        <Row title="AI provider" description={preset?.note ?? 'Pick where the assistant gets its answers. Every provider speaks the OpenAI chat API.'}>
+        <Row title="AI provider" description={preset?.note ?? 'Pick where the assistant gets its answers. Claude Code and Codex are listed when they are installed on this PC.'}>
+          <div className="ai-provider-select">
+          {active && <ProviderIcon id={active} />}
           <select className="select" value={active} onChange={(e) => void run(() => chooseProvider(e.target.value))} aria-label="AI provider">
             {!active && <option value="">Choose…</option>}
-            {AI_PROVIDERS.map((p) => (
+            {shown.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.label}
               </option>
             ))}
           </select>
+          </div>
         </Row>
+        {preset?.cli && (
+          <Row title="Account" description={cli ? <span className={cli.signedIn ? '' : 'ai-err-text'}>{cli.message}</span> : 'Checking…'}>
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await checkClis();
+                  if (isConfigured() || useAssistant.getState().clis?.some((c) => c.id === active && c.signedIn)) await refreshModels();
+                })
+              }
+            >
+              {busy ? <Loader2 className="spin" /> : <RefreshCw />} Check again
+            </button>
+          </Row>
+        )}
         {active === 'aiproxy' && (
           <Row title="Detect AIProxy" description="Reads the address and access key from your AIProxy install (%LOCALAPPDATA%\AIProxy) and checks that the pool answers.">
             <button className="btn" disabled={busy} onClick={() => void run(async () => (await detectAiproxy()).message)}>
@@ -380,7 +405,7 @@ function AiSection() {
                       void openUrl(preset.keyUrl!);
                     }}
                   >
-                    Get a free key <ExternalLink style={{ width: 12, height: 12, verticalAlign: -1 }} />
+                    {preset.paid ? 'Get a key' : 'Get a free key'} <ExternalLink style={{ width: 12, height: 12, verticalAlign: -1 }} />
                   </a>
                 )}
               </>

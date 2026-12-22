@@ -15,6 +15,26 @@ const storeHome = await fetch('/__fixture/store-home.json').then((r) => r.json()
 const storeCategories = await fetch('/__fixture/store-categories.json').then((r) => r.json()).catch(() => storeHome);
 const storeDetail = await fetch('/__fixture/store-detail.json').then((r) => r.json()).catch(() => null);
 
+const ai: { active: string; providers: Record<string, { baseUrl: string; model: string; hasKey: boolean }>; autoApply: boolean } = {
+  active: 'pollinations',
+  providers: {
+    pollinations: { baseUrl: 'https://text.pollinations.ai/openai', model: 'openai', hasKey: false },
+    ollama: { baseUrl: 'http://127.0.0.1:11434/v1', model: '', hasKey: false },
+    openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: '', hasKey: true },
+    anthropic: { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-opus-5-5', hasKey: true },
+    openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol', hasKey: true },
+  },
+  autoApply: false,
+};
+const AI_MODELS: Record<string, string[]> = {
+  ollama: ['qwen3:14b', 'llama3.3:70b', 'mistral-small'],
+  openrouter: ['anthropic/claude-sonnet-5.5', 'openai/gpt-6.2-sol', 'google/gemini-3-pro', 'moonshotai/kimi-k3.1-pro', 'deepseek/deepseek-v4', 'qwen/qwen3-coder:free', 'x-ai/grok-5', 'mistralai/devstral-2', 'z-ai/glm-5', 'nvidia/nemotron-3-super', 'minimax/minimax-m3', 'someone/other'],
+  'claude-code': ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
+  codex: ['gpt-6.3-astra', 'gpt-6.2-sol'],
+  anthropic: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+  openai: ['gpt-6.3-astra', 'gpt-6.2-sol'],
+};
+
 const device = { serial: '595e1e14', state: 'device', model: '2510DPC44G', product: 'annibale_eea', device: 'annibale', transportId: '3' };
 const details = {
   serial: '595e1e14',
@@ -136,21 +156,36 @@ mockIPC((cmd, args) => {
     case 'plugin:event|listen':
       return 1;
     // AI: Pollinations (free, no key) straight from the browser, without streaming.
+    case 'ai_settings_update': {
+      const { patch } = args as { patch: { active?: string; provider?: { id: string; model?: string } } };
+      if (patch.active) ai.active = patch.active;
+      if (patch.provider) ai.providers[patch.provider.id] = { ...(ai.providers[patch.provider.id] ?? { baseUrl: '', model: '', hasKey: false }), ...patch.provider };
+      return structuredClone(ai);
+    }
     case 'ai_settings':
-    case 'ai_settings_update':
-      return { active: 'pollinations', providers: { pollinations: { baseUrl: 'https://text.pollinations.ai/openai', model: 'openai', hasKey: false } }, autoApply: false };
+      return structuredClone(ai);
     case 'ai_models':
-      return ['openai'];
+      return AI_MODELS[(args as { provider?: string }).provider ?? ai.active] ?? ['openai'];
+    case 'ai_cli_status':
+      return [
+        { id: 'claude-code', installed: true, signedIn: true, message: 'Signed in with a Claude pro plan.' },
+        { id: 'codex', installed: true, signedIn: params.has('codex'), message: params.has('codex') ? 'Signed in with a ChatGPT plus plan.' : 'Not signed in. Run “codex login” in a terminal, then check again.' },
+      ];
     case 'ai_cancel':
       return null;
     case 'ai_chat': {
       const { body } = args as { body: Record<string, unknown> };
+      if (typeof body.session === 'string') {
+        // Claude Code or Codex: one tool call, then the answer.
+        const done = (body.messages as { role: string }[]).at(-1)?.role === 'tool';
+        return { content: done ? 'Done.' : 'Looking.', reasoning: '', toolCalls: done ? [] : [{ id: 'c1', name: 'list_files', arguments: '{}' }], finishReason: null, model: ai.providers[ai.active]?.model ?? null, usage: { input: 100, output: 10 }, cancelled: false };
+      }
       return fetch('/__ai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, model: 'openai', stream: false }) })
         .then((r) => r.json())
         .then((j) => {
           if (j.error) throw { code: 'ai_http', message: `The AI provider answered: ${j.error.message ?? JSON.stringify(j.error)}` };
           const m = j.choices?.[0]?.message ?? {};
-          return { content: m.content ?? '', reasoning: m.reasoning ?? '', toolCalls: (m.tool_calls ?? []).map((c: { id: string; function: { name: string; arguments: unknown } }) => ({ id: c.id, name: c.function.name, arguments: typeof c.function.arguments === 'string' ? c.function.arguments : JSON.stringify(c.function.arguments ?? {}) })), finishReason: j.choices?.[0]?.finish_reason ?? null, model: j.model ?? null, cancelled: false };
+          return { content: m.content ?? '', reasoning: m.reasoning ?? '', toolCalls: (m.tool_calls ?? []).map((c: { id: string; function: { name: string; arguments: unknown } }) => ({ id: c.id, name: c.function.name, arguments: typeof c.function.arguments === 'string' ? c.function.arguments : JSON.stringify(c.function.arguments ?? {}) })), finishReason: j.choices?.[0]?.finish_reason ?? null, model: j.model ?? null, usage: j.usage ? { input: j.usage.prompt_tokens, output: j.usage.completion_tokens } : null, cancelled: false };
         });
     }
     default:

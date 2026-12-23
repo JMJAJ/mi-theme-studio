@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Archive, Crop, Download, Scissors, Package, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Archive, Crop, Download, Images, PanelTop, Scissors, Package, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { resourceUrl } from '../../lib/api';
 import { displayFolder, extension, fileName, parentOf } from '../../lib/paths';
 import { dimensions, formatBytes, plural } from '../../lib/format';
@@ -11,6 +11,9 @@ import { componentIcon } from '../common/icons';
 import { IconCoverage } from './IconCoverage';
 import { IconPackDialog, pickIconPack } from './IconPackDialog';
 import { MamlPreview } from './MamlPreview';
+import { AppGallery, openPicture } from './PictureTools';
+import { openPreviews } from './PreviewGenerator';
+import { editOnPhone, PART_SCREEN } from './partScreens';
 import { openWallpaperCrop } from './WallpaperCrop';
 import { openSoundTrim } from './SoundTrim';
 
@@ -26,7 +29,7 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
   const [sort, setSort] = useState<Sort>('name');
   const [bg, setBg] = useState<'checker' | 'bg-dark' | 'bg-light'>('checker');
   const hasLayout = componentId === 'lockscreen' || componentId === 'widgets';
-  const [pane, setPane] = useState<'files' | 'apps' | 'live'>(hasLayout ? 'live' : 'files');
+  const [pane, setPane] = useState<'files' | 'gallery' | 'apps' | 'live'>(hasLayout ? 'live' : componentId === 'icons' ? 'gallery' : 'files');
 
   const [iconPack, setIconPack] = useState<string | null>(null);
 
@@ -53,6 +56,9 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
   const Icon = componentIcon(componentId);
   const destination = folder ?? (containers[0] ? `${containers[0].name}!/` : folders[0] ?? def.defaultRoot);
   const needsArchive = def.archive && def.defaultRoot && !containers.length && !project.files.some((f) => f.path.startsWith(`${def.defaultRoot}/`));
+
+  // Apps have a part each: files alone don't say which one they belong to.
+  const homeless = def.archive && !def.defaultRoot && !containers.length;
 
   // Icons go into the archive, or into the plain folder of a theme that is still unpacked.
   const iconFolder = folders.find((f) => f.endsWith('drawable-xxhdpi')) ?? `${containers[0] ? `${containers[0].name}!` : needsArchive ? `${def.defaultRoot}!` : def.defaultRoot}/res/drawable-xxhdpi`;
@@ -116,6 +122,9 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
       {componentId === 'icons' && (
         <div className="toolbar">
           <div className="segmented" role="tablist" aria-label="Icons view">
+            <button role="tab" aria-pressed={pane === 'gallery'} onClick={() => setPane('gallery')}>
+              All apps
+            </button>
             <button role="tab" aria-pressed={pane === 'files'} onClick={() => setPane('files')}>
               Icon files
             </button>
@@ -143,6 +152,12 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
       )}
       {hasLayout && pane === 'live' ? (
         <MamlPreview componentId={componentId} />
+      ) : componentId === 'icons' && pane === 'gallery' ? (
+        <div className="view">
+          <div className="pt-page">
+            <AppGallery wide onPick={openPicture} />
+          </div>
+        </div>
       ) : componentId === 'icons' && pane === 'apps' ? (
         <div className="view">
           {needsArchive ? (
@@ -197,9 +212,16 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
             ))}
           </select>
         )}
-        <button className="btn btn-sm btn-primary" onClick={() => void addFiles()}>
-          <Plus /> Add files
-        </button>
+        {componentId === 'previews' && (
+          <button className="btn btn-sm" onClick={openPreviews} title="Draw the pictures Theme Manager shows from this theme's own screens">
+            <Images /> Draw from this theme…
+          </button>
+        )}
+        {!homeless && (
+          <button className="btn btn-sm btn-primary" onClick={() => void addFiles()}>
+            <Plus /> Add files
+          </button>
+        )}
       </div>
 
       <div className="view" data-drop-folder={needsArchive ? undefined : destination}>
@@ -222,7 +244,26 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
           <div className="empty">
             <Icon />
             <h3>{files.length ? 'No files match' : `No ${def.label.toLowerCase()} yet`}</h3>
-            <p>{files.length ? 'Change the filter to see more files.' : def.description}</p>
+            <p>{files.length ? 'Change the filter to see more files.' : componentId === 'previews' ? 'Theme Manager shows these as the cover and screenshots of your theme. They can be drawn from the theme as it looks now.' : PART_SCREEN[componentId] ? 'Pick a piece on the phone and give it a colour, a picture or a new icon. The files are made for you.' : def.description}</p>
+            {!files.length && (
+              <div className="empty-actions">
+                {componentId === 'previews' && (
+                  <button className="btn btn-primary" onClick={openPreviews}>
+                    <Images /> Draw from this theme
+                  </button>
+                )}
+                {PART_SCREEN[componentId] && (
+                  <button className="btn btn-primary" onClick={() => editOnPhone(componentId)}>
+                    <PanelTop /> Edit on the phone
+                  </button>
+                )}
+                {!homeless && (
+                  <button className="btn" onClick={() => void addFiles()}>
+                    <Plus /> Add files
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ) : mode === 'grid' ? (
           <div className="asset-grid" style={{ ['--tile' as string]: `${tile}px` }} role="listbox" aria-multiselectable="true" aria-label={def.label}>

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Info, Maximize, RefreshCw, Save, Smartphone } from 'lucide-react';
 import { resourceUrl, screenshotUrl } from '../../lib/api';
+import { KNOWN_APPS, knownApp } from '../../lib/appCatalog';
 import { fileName } from '../../lib/paths';
 import { formatTime } from '../../lib/format';
 import type { FileInfo } from '../../lib/types';
@@ -83,15 +84,24 @@ export function pickIcons(files: FileInfo[], limit = 40) {
       used.add(hit[0]);
     }
   }
+  const take = (key: string, file: FileInfo, label: string) => {
+    matched.push({ file, label });
+    used.add(key);
+  };
+  const known = new Map([...byStem].map(([key, file]) => [key.toLowerCase(), { key, file }]));
+  for (const app of KNOWN_APPS) {
+    if (matched.length >= limit) break;
+    const hit = app.packages.map((p) => known.get(p.toLowerCase())).find((h) => h && !used.has(h.key));
+    if (hit && !matched.some((m) => m.label === app.label)) take(hit.key, hit.file, app.label);
+  }
   for (const [key, file] of byStem) {
     if (matched.length >= limit) break;
-    if (!used.has(key) && key.startsWith('com.')) {
+    if (!used.has(key) && key.startsWith('com.') && !knownApp(key)) {
       // A readable name from the package, once per name, skipping system pieces that are not apps.
       const last = key.split('.').slice(-1)[0].replace(/\d+d?$/i, '');
       const label = last.charAt(0).toUpperCase() + last.slice(1);
       if (last.length < 3 || /provider|telephony|service|^ui$|^res$|overlay|activity/i.test(last) || matched.some((m) => m.label.toLowerCase() === label.toLowerCase())) continue;
-      matched.push({ file, label });
-      used.add(key);
+      take(key, file, label);
     }
   }
   return matched;

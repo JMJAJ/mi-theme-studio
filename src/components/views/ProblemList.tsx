@@ -1,6 +1,7 @@
-import { AlertTriangle, CircleX, Info, RefreshCw, Wrench } from 'lucide-react';
+import { AlertTriangle, CircleX, Info, Moon, RefreshCw, Wrench } from 'lucide-react';
 import type { Issue } from '../../lib/types';
 import { useStore } from '../../state/store';
+import { useColors } from '../../state/colors';
 import * as A from '../../state/actions';
 import { api } from '../../lib/api';
 import { lineOf } from '../../lib/mamlEdit';
@@ -119,6 +120,19 @@ export function ProblemList({ limit }: { limit?: number }) {
               }}
             >
               <Wrench /> Convert
+            </button>
+          )}
+          {issue.fix === 'dark-colors' && (
+            <button
+              className="btn btn-sm"
+              title="List the colours without a dark value on the Colours page"
+              onClick={(e) => {
+                e.stopPropagation();
+                useColors.setState({ filter: 'missing' });
+                A.goTo('design', 'colors');
+              }}
+            >
+              <Moon /> Show colours
             </button>
           )}
           {issue.fix === 'create-description' && (

@@ -27,6 +27,24 @@ export function Modal({ title, icon, children, footer, onClose, wide, initialFoc
     return () => previous.current?.focus?.();
   }, [initialFocus]);
 
+  // A focused button that goes away (or turns grey) leaves the focus on the page
+  // itself, where Escape and Tab would no longer reach the dialog.
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const open = document.querySelectorAll('.modal');
+      if (event.defaultPrevented || document.activeElement !== document.body || open[open.length - 1] !== ref.current) return;
+      if (event.key === 'Escape') close.current();
+      else if (event.key === 'Tab') {
+        event.preventDefault();
+        ref.current?.querySelector<HTMLElement>('.modal-body button:not(:disabled), input, select, textarea, button:not(:disabled)')?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
   return (
     <div
       className="modal-backdrop"

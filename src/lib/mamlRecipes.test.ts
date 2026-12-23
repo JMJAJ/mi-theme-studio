@@ -108,7 +108,8 @@ describe('dragging on the try-out phones', () => {
     expect(out).toContain('<Text x="550" y="180"/>');
     expect(out).toContain('<Group name="date_1" x="#screen_width/2-30" y="905">');
     expect(out).toContain('<Text x="0"/>');
-  });
+    // The first run compiles the whole page behind it.
+  }, 30_000);
 
   it('adds a widget where it was dropped', () => {
     const r = recipe('date');

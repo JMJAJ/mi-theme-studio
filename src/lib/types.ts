@@ -180,7 +180,7 @@ export interface Issue {
   code: string;
   message: string;
   path: string | null;
-  fix: 'pack-folder' | 'create-description' | 'convert-format' | null;
+  fix: 'pack-folder' | 'create-description' | 'convert-format' | 'dark-colors' | null;
 }
 
 export interface ValidationReport {

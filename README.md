@@ -49,9 +49,15 @@ Everything runs locally. Packages are edited in memory, saves are atomic and bac
 
 ### Design
 
-- Every part of a theme (wallpapers, lock screen, icons, home screen, status bar, fonts, clocks, sounds, previews) is a visual card built from the theme's own artwork. Open one to browse, replace or add assets.
+- Every part of a theme (wallpapers, lock screen, icons, home screen, status bar, fonts, clocks, sounds, previews) is a visual card built from the theme's own artwork. Open one to browse, replace or add assets. Parts a theme does not have yet are listed below, each with a way to start it.
 - Wallpaper cropping, sound trimming, a nine-patch editor with stretch and padding rulers, and an icon coverage view.
 - **Icon pack import**: turn an Android icon pack (`.apk`) into theme icons without installing it. Take only the icons for the apps on your phone or the whole pack, and optionally recolour line icons or put them on a background. The pack is recorded as the source in the proof of copyright.
+- **System screens editor**: change the control center and volume panel on the phone itself. Click a tile, card or slider for its colour, picture and icon in every state, drag the dots for corner roundness, spacing and size, or put a ready-made style (solid, gradient, glass, outline) on all tiles at once. Light and dark mode stay side by side, and every change is one undo step. Notifications, Settings and the other screens can be clicked for their colours and pictures too. Sizes follow HyperOS 3; try them on the phone before you share a theme.
+- **Icons and pictures, found by what they are**: app icons, Settings icons, status bar signs, dial pad keys, tabs, buttons and attachments are listed under the screen they appear on. Drop a picture on the spot where you want it, or add many at once and have them sorted by name (`Messages.png`, `Wi-Fi.png` or the phone's own file name). One picture makes every version the phone asks for: light and dark, signal levels, pressed.
+- **Draw a set**: matching icons for about 170 apps, Settings and the system in your colours, on a plate of your choice or on your own picture. It can leave the icons the theme already has.
+- **Colour scheme**: pick an accent, or take one from the wallpaper, and every system screen gets matching colours that can be read in light and dark mode. Page backgrounds for Settings, Phone and Messages are made from one picture, blurred and veiled so texts stay readable.
+- **Lock screens and clock widgets from scratch**: ready layouts to start from, your own pictures dropped where you want them, motion without code (float, sway, twinkle, rise and more), and falling petals, snow or lanterns.
+- **Colours**: every system and app colour of the theme with its light and dark value side by side. Change one and see it on the phone preview at once, change a main colour everywhere it is used, find colours without a dark value or text that is hard to read, and let the app suggest the missing dark values.
 - `description.xml` form editor that preserves comments, field order and unknown fields.
 - Undo and redo for every change, with a clickable history and a recovery copy of unsaved work.
 - **Theme Mixer**: see the lock screens and icons of several themes side by side, click the ones you want, swap any single app's icon, and check the outcome on a phone before applying it as one undoable, attributed change.
@@ -66,7 +72,9 @@ Everything runs locally. Packages are edited in memory, saves are atomic and bac
 ### Preview
 
 - Home and lock screen on a phone frame, at your connected phone's resolution or a preset, following the part you are editing.
-- Still preview of MAML lock screens, clocks and widgets. It is an approximation, not the phone's runtime.
+- System screens drawn with the theme's own colours and pictures, in light and dark mode: notifications, control center, volume, home, recents, Settings, Phone, Messages and a chat. Click anything on them to open it in the editor. The texts are samples and the layout is close to HyperOS, not a copy of it.
+- Preview of MAML lock screens, clocks and widgets. It is an approximation, not the phone's runtime.
+- **Generate previews**: the pictures Theme Manager shows for a theme are drawn from its own home, lock and system screens, in light or dark mode and at the time you choose.
 - The MAML Guide's **Try it** page can use live weather from a connected phone, or an online weather lookup when the phone does not share it.
 - Live screen mirroring and screenshots of a connected phone.
 

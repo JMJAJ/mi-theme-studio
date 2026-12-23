@@ -2,32 +2,42 @@
 // phone frame, or the real connected phone (screenshot / live mirror).
 import { themeFontFile, usePackageFont } from '../common/themeFont';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Camera, ChevronLeft, ChevronRight, Circle, ExternalLink, LayoutGrid, Loader2, Lock, MonitorPlay, MonitorSmartphone, Plus, RotateCcw, Send, SlidersHorizontal, Smartphone, Sparkles, Square, Trash2, Usb, X } from 'lucide-react';
+import { Camera, ChevronLeft, ChevronRight, Circle, ExternalLink, LayoutGrid, Loader2, Lock, MonitorPlay, Moon, PanelTop, Sun, MonitorSmartphone, Plus, RotateCcw, Send, SlidersHorizontal, Smartphone, Sparkles, Square, Trash2, Usb, X } from 'lucide-react';
 import { resourceUrl, screenshotUrl } from '../../lib/api';
 import { fileName } from '../../lib/paths';
 import { findWallpaper, pickIcons, useClock } from '../views/PreviewView';
 import { PhoneLockScreen, useClockWidgetPath, useHasLockLayout, useLockPages, useMamlSelection } from '../views/MamlPreview';
+import { openPicture } from '../views/PictureTools';
+import { poseOf, SurfaceFrame, type Picked } from '../views/SurfaceFrame';
+import { useSurfaceModel } from '../views/surfaceModel';
+import { useColors } from '../../state/colors';
+import { useLooks } from '../../state/looks';
+import { SURFACES, type SlotId, type SurfaceId } from '../../lib/surfacePreview';
 import { HomeScreen, StatusBar, SystemLockClock, useHomeColors, usePageDots, useWallpaperTone } from '../views/PhoneMock';
 import { TryOnButton } from '../common/TryOnButton';
 import { attachCanvas, startStream, stopStream, streamKey, streamScroll, streamTouch, useMirrorStream } from '../../state/mirrorStream';
 import * as A from '../../state/actions';
-import { updateLayout, useStore } from '../../state/store';
+import { getState, updateLayout, useStore } from '../../state/store';
 import { usePreviewGlobals } from '../../state/previewGlobals';
+import type { FileInfo } from '../../lib/types';
 import { useDeviceSummary } from './deviceSummary';
 
 type Mode = 'theme' | 'live';
-type Screen = 'lock' | 'home' | 'apps' | 'previews';
+type Screen = 'lock' | 'home' | 'apps' | 'system' | 'previews';
 
+/** Parts whose colours show on a system screen. */
+const PART_SURFACE: Record<string, SurfaceId> = { systemui: 'shade', settings: 'settings' };
+
+/** The size of the element holding the ref, also after another element takes it over (Theme and Live phone each have their own stage). */
 function useBox() {
-  const ref = useRef<HTMLDivElement>(null);
+  const [el, ref] = useState<HTMLDivElement | null>(null);
   const [box, setBox] = useState({ w: 320, h: 600 });
   useLayoutEffect(() => {
-    const el = ref.current;
     if (!el) return;
     const observer = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [el]);
   return [ref, box] as const;
 }
 
@@ -47,7 +57,80 @@ function Frame({ ratio, box, children, camera = true }: { ratio: number; box: { 
   );
 }
 
-function ThemeScreen({ screen, box, ratio, previewIndex, lockPage }: { screen: Screen; box: { w: number; h: number }; ratio: number; previewIndex: number; lockPage: { name: string; value: number } | null }) {
+/** Notifications, control center, settings and so on, painted from the theme's colours as they are being edited. */
+function SystemScreen({ box, ratio }: { box: { w: number; h: number }; ratio: number }) {
+  const files = useStore((s) => s.project?.files) ?? NO_FILES;
+  const font = usePackageFont(useMemo(() => themeFontFile(files), [files])).family ?? undefined;
+  const { surface, row, spot, mode: chosen } = useColors();
+  const beside = useBesideEditor();
+  const mode = beside ? otherMode(chosen) : chosen;
+  const { tile, pic: pickedPic } = useLooks();
+  const model = useSurfaceModel();
+  const tone = useWallpaperTone(model.wallpaper, ratio);
+  const now = useClock();
+  const w = Math.min(Math.max(120, box.w - 72), Math.max(200, box.h - 40) / ratio);
+  const slots = model.slots[mode];
+  const picked = useMemo(() => new Set<SlotId>(spot ? [spot] : row ? (model.drawn[mode].get(row) ?? []) : []), [spot, row, mode, model.drawn]);
+  // On the Colours page a click finds the colour in the list; anywhere else it opens the screen editor.
+  const pick = ({ spot: id, tile, pic, within }: Picked) => {
+    const inList = id && getState().part === 'colors';
+    useColors.setState({ spot: id, row: inList ? ((slots[id].color ?? slots[id].lightOnly)?.row ?? null) : null });
+    useLooks.setState({ tile: tile ?? null, pic: pic ?? (tile ? `tile-${tile}` : null), within: within ?? null });
+    if (!inList) A.goTo('design', 'screens');
+  };
+  const toStatus = () => {
+    useColors.setState({ surface: 'status', spot: null, row: null });
+    useLooks.setState({ tile: null, pic: null, within: null });
+  };
+  return (
+    <Frame ratio={ratio} box={box} camera={surface !== 'shade'}>
+      <SurfaceFrame surface={surface} dark={mode === 'night'} width={w} height={w * ratio} slots={slots} pictures={model.pictures} wallpaper={model.wallpaper} lightWall={tone.body} font={font} now={now} picked={picked} pickedPic={beside ? pickedPic : null} onPick={pick} onStatus={toStatus} sizes={model.sizes[mode]} art={model.art[mode]} posed={beside ? poseOf(spot, tile) : null} />
+    </Frame>
+  );
+}
+
+/** Beside the screen editor the panel shows the mode that is not being edited. */
+const useBesideEditor = () => useStore((s) => s.section === 'design' && s.part === 'screens');
+const otherMode = (mode: 'light' | 'night') => (mode === 'light' ? 'night' : 'light');
+
+function SystemBar() {
+  const { surface, mode } = useColors();
+  if (useBesideEditor()) {
+    const other = otherMode(mode);
+    return (
+      <div className="pp-systembar is-beside">
+        {other === 'night' ? <Moon /> : <Sun />}
+        <span className="grow">The same screen in {other === 'night' ? 'dark' : 'light'} mode</span>
+        <button className="btn btn-sm btn-ghost" onClick={() => useColors.setState({ mode: other })}>
+          Switch
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="pp-systembar">
+      <div className="pp-surfaces" role="tablist" aria-label="System screen">
+        {SURFACES.map((s) => (
+          <button key={s.id} role="tab" aria-selected={surface === s.id} onClick={() => useColors.setState({ surface: s.id })}>
+            {s.label}
+          </button>
+        ))}
+      </div>
+      <div className="segmented" role="group" aria-label="Light or dark mode">
+        <button aria-pressed={mode === 'light'} onClick={() => useColors.setState({ mode: 'light' })} title="Light mode" aria-label="Light mode">
+          <Sun />
+        </button>
+        <button aria-pressed={mode === 'night'} onClick={() => useColors.setState({ mode: 'night' })} title="Dark mode" aria-label="Dark mode">
+          <Moon />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const NO_FILES: FileInfo[] = [];
+
+function ThemeScreen({ screen, box, ratio, previewIndex, lockPage }: { screen: Exclude<Screen, 'system'>; box: { w: number; h: number }; ratio: number; previewIndex: number; lockPage: { name: string; value: number } | null }) {
   const project = useStore((s) => s.project);
   const files = useMemo(() => project?.files ?? [], [project]);
   const icons = useMemo(() => pickIcons(files), [files]);
@@ -79,9 +162,10 @@ function ThemeScreen({ screen, box, ratio, previewIndex, lockPage }: { screen: S
   }
   const realLock = lock && hasLockLayout;
   // Everything on the phone is a shortcut to where you change it.
-  const openIcon = (path: string) => {
-    A.goTo('design', 'icons');
-    A.select(path, 'single');
+  const openIcon = (path: string) => openPicture(`app:${fileName(path).replace(/\.\w+$/, '')}`);
+  const openStatusBar = () => {
+    useColors.setState({ surface: 'status', spot: null, row: null });
+    A.goTo('design', 'screens');
   };
   const openLockPiece = (path: string, ord: number | null) => {
     useMamlSelection.setState({ path, ord, extra: [] });
@@ -101,7 +185,7 @@ function ThemeScreen({ screen, box, ratio, previewIndex, lockPage }: { screen: S
           <button className="pp-hit" style={{ inset: '7% 2% 2% 2%' }} title="Change the wallpaper" aria-label="Change the wallpaper" onClick={() => A.goTo('design', 'wallpapers')} />
         </>
       )}
-      <StatusBar w={w} left={lock ? '' : time} font={themeFont} dark={!realLock && tone.top} onClick={() => A.goTo('design', 'systemui')} />
+      <StatusBar w={w} left={lock ? '' : time} font={themeFont} dark={!realLock && tone.top} onClick={openStatusBar} />
       {lock ? (
         <>
           {!realLock && (
@@ -281,6 +365,11 @@ export function PhonePanel() {
     else if (part === 'home' || part === 'wallpapers' || part === 'widgets') setScreen('home');
     else if (part === 'lockscreen') setScreen('lock');
     else if (part === 'previews') setScreen('previews');
+    else if (part === 'colors' || part === 'screens') setScreen('system');
+    else if (part && PART_SURFACE[part]) {
+      setScreen('system');
+      useColors.setState({ surface: PART_SURFACE[part] });
+    }
   }, [part]);
   const previews = useMemo(() => (project?.files ?? []).filter((f) => f.component === 'previews' && f.kind === 'image'), [project]);
 
@@ -339,17 +428,21 @@ export function PhonePanel() {
               <button role="tab" aria-selected={screen === 'apps'} onClick={() => setScreen('apps')} title="The second launcher page: a full grid of the theme's icons">
                 <LayoutGrid /> Apps
               </button>
+              <button role="tab" aria-selected={screen === 'system'} onClick={() => setScreen('system')} title="Notifications, control center, settings and other screens in the theme's colours">
+                <PanelTop /> System
+              </button>
               <button role="tab" aria-selected={screen === 'previews'} onClick={() => setScreen('previews')} disabled={!previews.length}>
                 Previews{previews.length ? ` ${previews.length}` : ''}
               </button>
             </div>
-            <button className="pp-globals-toggle" aria-pressed={globalsOpen} aria-expanded={globalsOpen} onClick={() => setGlobalsOpen((open) => !open)}>
-              <SlidersHorizontal /> Globals
+            <button className="pp-globals-toggle" title="Preview globals: time, battery, music and other values" aria-label="Preview globals" aria-pressed={globalsOpen} aria-expanded={globalsOpen} onClick={() => setGlobalsOpen((open) => !open)}>
+              <SlidersHorizontal /> <span>Globals</span>
             </button>
           </div>
+          {screen === 'system' && <SystemBar />}
           <div className="pp-workspace">
             <div className="pp-stage" ref={stageRef}>
-              <ThemeScreen screen={screen} box={box} ratio={ratio} previewIndex={previewIndex} lockPage={lockPage} />
+              {screen === 'system' ? <SystemScreen box={box} ratio={ratio} /> : <ThemeScreen screen={screen} box={box} ratio={ratio} previewIndex={previewIndex} lockPage={lockPage} />}
             </div>
             {globalsOpen && <GlobalsPanel />}
           </div>
@@ -384,6 +477,8 @@ export function PhonePanel() {
                   <ChevronRight />
                 </button>
               </div>
+            ) : screen === 'system' ? (
+              <span className="faint pp-note">Click anything on the screen to change it. Sample texts; colours and pictures are the theme's, and HyperOS's own where the theme sets none.</span>
             ) : (
               <span className="faint pp-note">Updates as you edit. Click the clock, wallpaper, an icon or the status bar (System UI) to change it.</span>
             )}

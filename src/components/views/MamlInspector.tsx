@@ -3,9 +3,9 @@
 // size, rotation, opacity, hide). Each change is written into manifest.xml in
 // place and can be undone. Number labels can be dragged left/right to scrub.
 import { useRef, useState } from 'react';
-import { ArrowLeft, Code2, Eye, EyeOff, Group as GroupIcon, Image as ImageIcon, Layers, PackagePlus, Repeat, RotateCw, Sigma, Type, Ungroup as UngroupIcon, X } from 'lucide-react';
+import { ArrowLeft, Code2, Eye, EyeOff, Group as GroupIcon, Image as ImageIcon, Layers, Link2, Link2Off, PackagePlus, Repeat, RotateCw, Shapes, Sigma, Type, Ungroup as UngroupIcon, X } from 'lucide-react';
 import { resourceUrl } from '../../lib/api';
-import { evalNumber, evalString, type Vars } from '../../lib/maml';
+import { evalNumber, evalString, formatDate, formatWithParas, type Vars } from '../../lib/maml';
 import { findStartTag, lineOf } from '../../lib/mamlEdit';
 import { fileName } from '../../lib/paths';
 import type { FileInfo } from '../../lib/types';
@@ -13,6 +13,8 @@ import * as A from '../../state/actions';
 import { useStore } from '../../state/store';
 import { openSwap } from './SwapPart';
 import { FormulaField } from './FormulaField';
+import type { Motion } from '../../lib/mamlMotion';
+import { MotionSection } from './LockMaker';
 import { DRAWABLE, isUserGroup, type Scene } from './MamlPreview';
 
 const NAMES: Record<string, string> = {
@@ -36,10 +38,21 @@ const NAMES: Record<string, string> = {
 };
 const isNumber = (v: string) => /^-?\d+(\.\d+)?$/.test(v.trim());
 
-function describe(el: Element) {
+/** Groups made here, which stand for their pieces in the list. */
+const isFlock = (el: Element) => /^mts_flock_\d+$/.test(el.getAttribute('name') ?? '');
+
+/** What a piece is called in the list: the words or the picture it shows, and its name when someone gave it one. */
+function describe(el: Element, vars: Vars) {
   const name = el.getAttribute('name');
-  const text = el.tagName === 'Text' ? (el.getAttribute('text') ?? el.getAttribute('format') ?? el.getAttribute('textExp')) : el.tagName === 'DateTime' ? el.getAttribute('format') : el.tagName === 'Image' ? (el.getAttribute('src') ?? el.getAttribute('srcExp')) : null;
-  return [name, text].filter(Boolean).join(' · ') || (NAMES[el.tagName] ?? el.tagName);
+  if (isFlock(el)) return `${el.children.length} moving pictures`;
+  if (isUserGroup(el)) return `${el.children.length} pieces together`;
+  let shown: string | null = null;
+  if (el.tagName === 'Text') shown = el.hasAttribute('textExp') ? evalString(el.getAttribute('textExp'), vars) : el.hasAttribute('format') ? formatWithParas(el.getAttribute('format')!, el.getAttribute('paras'), vars) : el.getAttribute('text');
+  else if (el.tagName === 'DateTime') shown = formatDate(el.hasAttribute('formatExp') ? evalString(el.getAttribute('formatExp'), vars) : (el.getAttribute('format') ?? ''), new Date());
+  else if (el.tagName === 'Image') shown = el.getAttribute('src')?.split('/').pop() ?? el.getAttribute('srcExp');
+  // clock_1, image_2: names given here say nothing that is not shown.
+  const own = name && !/^[a-z]+_\d+(_[a-z]+)?$/.test(name) ? name : null;
+  return [shown?.trim(), own].filter(Boolean).join(' · ') || name || (NAMES[el.tagName] ?? el.tagName);
 }
 
 /** One plain sentence about what this piece is, for the ones that are not obvious. */
@@ -161,10 +174,13 @@ function ColorField({ el, ord, name, onCommit }: { el: Element; ord: number; nam
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, extra, children }: { title: string; extra?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="mi-section">
-      <div className="mi-label">{title}</div>
+      <div className="mi-label">
+        {title}
+        {extra}
+      </div>
       {children}
     </section>
   );
@@ -183,6 +199,7 @@ export function MamlInspector({
   onSave,
   onGroup,
   onUngroup,
+  onMotion,
 }: {
   manifest: FileInfo;
   text: string | null;
@@ -199,10 +216,13 @@ export function MamlInspector({
   onGroup?: (ords: number[]) => void;
   /** Take a group made with Group apart again (Ctrl+Shift+G). */
   onUngroup?: (ord: number) => void;
+  /** Give a piece a motion (float, sway, spin…), or let it rest. */
+  onMotion?: (ord: number, motion: Motion | null) => void;
 }) {
   const files = useStore((s) => s.fileIndex);
   const project = useStore((s) => s.project);
   const [newAttr, setNewAttr] = useState('');
+  const [keep, setKeep] = useState(true);
   const el = selected !== null ? elements[selected] : undefined;
   const dir = manifest.path.replace(/manifest\.xml$/i, '');
   const vars: Vars = scene?.vars ?? new Map();
@@ -234,7 +254,7 @@ export function MamlInspector({
               <div key={o} className="mi-row mi-row-multi">
                 <button className="mi-row-main" onClick={() => onSelect(o)}>
                   {e.tagName === 'Image' || e.tagName === 'Time' || e.tagName === 'ImageNumber' ? <ImageIcon /> : <Type />}
-                  <span className="ellipsis grow">{describe(e)}</span>
+                  <span className="ellipsis grow">{describe(e, vars)}</span>
                   <span className="faint">{NAMES[e.tagName] ?? e.tagName}</span>
                 </button>
                 {onSelectMany && (
@@ -266,7 +286,13 @@ export function MamlInspector({
   }
 
   if (!el || selected === null) {
-    const pieces = elements.map((e, i) => ({ e, i })).filter(({ e }) => DRAWABLE.has(e.tagName));
+    // Pieces kept together are one line in the list, standing for all of them.
+    const together = (e: Element) => isUserGroup(e);
+    const inside = (e: Element) => {
+      for (let p = e.parentElement; p; p = p.parentElement) if (together(p)) return true;
+      return false;
+    };
+    const pieces = elements.map((e, i) => ({ e, i })).filter(({ e }) => (DRAWABLE.has(e.tagName) || together(e)) && !inside(e));
     return (
       <aside className="mi">
         <div className="mi-head">
@@ -278,9 +304,9 @@ export function MamlInspector({
         <div className="mi-list">
           {pieces.slice(0, 300).map(({ e, i }) => (
             <button key={i} className="mi-row" onClick={() => onSelect(i)}>
-              {e.tagName === 'Image' || e.tagName === 'Time' || e.tagName === 'ImageNumber' ? <ImageIcon /> : <Type />}
-              <span className="ellipsis grow">{describe(e)}</span>
-              <span className="faint">{NAMES[e.tagName] ?? e.tagName}</span>
+              {together(e) ? <Layers /> : /^(Image|Time|ImageNumber|Wallpaper|Video)$/.test(e.tagName) ? <ImageIcon /> : /^(Text|DateTime)$/.test(e.tagName) ? <Type /> : <Shapes />}
+              <span className="ellipsis grow">{describe(e, vars)}</span>
+              {describe(e, vars) !== NAMES[e.tagName] && <span className="faint">{NAMES[e.tagName] ?? e.tagName}</span>}
             </button>
           ))}
         </div>
@@ -306,6 +332,15 @@ export function MamlInspector({
   const alphaNow = alphaRaw === null ? 255 : Math.max(0, Math.min(255, Number(alphaRaw)));
   const textual = tag === 'Text' || tag === 'DateTime';
   const shape = tag === 'Rectangle' || tag === 'Circle' || tag === 'Ellipse';
+  /** A new width or height; a picture's other side follows, so it is not squashed. */
+  const resize: Commit = (ord, attrs) => {
+    const [name, value] = Object.entries(attrs)[0];
+    const other = (/^w/.test(name) ? ['h', 'height'] : ['w', 'width']).find((n) => el.hasAttribute(n));
+    const from = Number(el.getAttribute(name));
+    const second = other ? Number(el.getAttribute(other)) : 0;
+    if (tag !== 'Image' || !keep || !other || !(Number(value) > 0) || !(from > 0) || !(second > 0)) return onCommit(ord, attrs);
+    return onCommit(ord, { ...attrs, [other]: String(Math.max(1, Math.round((second * Number(value)) / from))) });
+  };
   const note = purpose(el, vars);
 
   // The picture shown right now (srcExp is worked out with the current time), and its siblings (week_0 … week_6).
@@ -416,14 +451,14 @@ export function MamlInspector({
         </Section>
       )}
 
-      <Section title="Position & size">
+      <Section title="Position & size" extra={tag === 'Image' && <button className="link-btn" aria-pressed={keep} onClick={() => setKeep(!keep)} title={keep ? 'Width and height change together' : 'Width and height change on their own'}>{keep ? <Link2 /> : <Link2Off />} {keep ? 'Keeps its shape' : 'Free shape'}</button>}>
         <div className="mi-grid">
           <Field el={el} ord={selected} names={['x']} label="X" onCommit={onCommit} vars={vars} numeric placeholder="0" />
           <Field el={el} ord={selected} names={['y']} label="Y" onCommit={onCommit} vars={vars} numeric placeholder="0" />
           {!textual && tag !== 'Circle' && (
             <>
-              <Field el={el} ord={selected} names={['w', 'width']} label="Width" onCommit={onCommit} vars={vars} numeric placeholder={shown?.width ? String(shown.width) : 'auto'} />
-              <Field el={el} ord={selected} names={['h', 'height']} label="Height" onCommit={onCommit} vars={vars} numeric placeholder={shown?.height ? String(shown.height) : 'auto'} />
+              <Field el={el} ord={selected} names={['w', 'width']} label="Width" onCommit={resize} vars={vars} numeric placeholder={shown?.width ? String(shown.width) : 'auto'} />
+              <Field el={el} ord={selected} names={['h', 'height']} label="Height" onCommit={resize} vars={vars} numeric placeholder={shown?.height ? String(shown.height) : 'auto'} />
             </>
           )}
           {tag === 'Circle' && <Field el={el} ord={selected} names={['r']} label="Radius" onCommit={onCommit} vars={vars} numeric />}
@@ -453,6 +488,8 @@ export function MamlInspector({
           </div>
         </div>
       </Section>
+
+      {onMotion && tag !== 'Wallpaper' && !/^mts_flock_/.test(el.getAttribute('name') ?? '') && <MotionSection key={selected} el={el} onMotion={(m) => onMotion(selected, m)} />}
 
       <Section title="Visibility">
         {alphaLiteral ? (

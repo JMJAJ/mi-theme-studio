@@ -39,6 +39,16 @@
 
 - [x] Theme Mixer vertical slice: compose lock-screen and icon parts from the open reference package as one undoable, attributed change.
 - [x] Theme Mixer: multiple simultaneous sources, picked visually, with single icons and lock-screen files included or left out.
+- [x] System screens preview (notifications, control center, volume, home, recents, Settings, Phone, Messages, chat) in light and dark mode, with click-to-edit colours. Which colour paints what comes from resource names, HyperOS's own values and screenshots; not yet compared on a phone.
+- [x] Colour pairs: light and dark values side by side, palette changes, suggested dark values, and checks for missing dark values and hard-to-read text. In dark mode the phone reads only `nightmode/` (`ThemeResources`), and `miuix_…_light` names become `miuix_…_dark` there.
+- [x] System screens editor: control center and volume panel edited in place (colour, picture, icon, states, sizes by dragging, ready-made tile styles). Sizes and picture names come from the HyperOS 3 plugin's own layouts and code; not yet tried on a phone.
+- [x] Pictures by what they are: catalogue of app, Settings, status bar, dial pad, tab and button pictures per screen, sorted in by name or dropped on their spot, with every version made from one picture.
+- [x] Icon sets drawn in the app, colour schemes from one accent, page backgrounds from one picture, lock screen and clock widget starters, motion presets and falling pictures.
+- [x] Previews drawn from the theme's own system screens.
+- [x] Built a whole theme through the app's own pages (about 1,400 files) and fixed what got in the way. Not yet applied on a phone.
+- [ ] Try the control center and volume sizes on phones with HyperOS 2 and 3, and note which ones older versions ignore.
+- [ ] Sizes and ready-made styles for notifications.
+- [ ] Power menu in the system screens preview.
 - [ ] MAML runtime preview for lock screens, clocks and widgets.
 - [x] Nine-patch editor: stretch/padding overlay, ruler editing, stretched preview; compiled (npTc) and source (border) formats.
 - [ ] Template-based "new component" scaffolds (with user-supplied templates; vendor templates are not bundled).

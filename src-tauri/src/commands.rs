@@ -31,7 +31,7 @@ pub const MAX_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 24 * 1024 * 1024;
 const MAX_LOCAL_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_LOCAL_IMAGE_PIXELS: usize = 24_000_000;
+const MAX_LOCAL_IMAGE_PIXELS: usize = 64_000_000;
 const MAX_TERMINAL_COMMAND_BYTES: usize = 16 * 1024;
 static TERMINAL_CANCELLATION: std::sync::Mutex<Option<(String, Arc<AtomicBool>)>> =
     std::sync::Mutex::new(None);
@@ -472,7 +472,7 @@ pub async fn local_image_read(app: AppHandle, path: String) -> AppResult<LocalIm
             || size.width.saturating_mul(size.height) > MAX_LOCAL_IMAGE_PIXELS
         {
             return Err(AppError::invalid(format!(
-                "The image is {width}×{height}; local colorization is limited to 24 megapixels."
+                "The picture is {width}×{height}. The app opens pictures of up to 64 megapixels, so make it smaller first."
             )));
         }
         Ok(LocalImageData { data, width, height })
@@ -579,15 +579,20 @@ pub fn terminal_cancel(run_id: String) -> bool {
 pub struct GeneratedFile {
     pub path: String,
     pub data: Vec<u8>,
+    /// Stretch areas to store in a PNG (a `.9.png`).
+    #[serde(default, skip_serializing)]
+    pub nine: Option<NinePatchUpdate>,
 }
 
 /// Write files generated in the app into the project as one undoable change,
-/// replacing whatever is at those paths.
+/// replacing whatever is at those paths. `remove` takes files out in the same
+/// step, such as an older picture the new one stands in for.
 #[tauri::command]
 pub async fn files_write(
     app: AppHandle,
     files: Vec<GeneratedFile>,
     label: String,
+    remove: Option<Vec<String>>,
 ) -> AppResult<BulkResponse> {
     blocking(app, move |state, _| {
         let mut items = Vec::with_capacity(files.len());
@@ -598,13 +603,18 @@ pub async fn files_write(
             if file.data.is_empty() || file.data.len() as u64 > MAX_ASSET_BYTES {
                 return Err(AppError::invalid(format!("`{name}` is empty or too large.")));
             }
-            items.push((file.path, file.data));
+            let data = match &file.nine {
+                Some(nine) => ninepatch::write(&file.data, nine)?,
+                None => file.data,
+            };
+            items.push((file.path, data));
         }
-        if items.is_empty() {
+        let remove = remove.unwrap_or_default();
+        if items.is_empty() && remove.is_empty() {
             return Err(AppError::invalid("Nothing to write."));
         }
         with_main(state, |project| {
-            let result = project.add_files(items, ConflictPolicy::Overwrite, &label)?;
+            let result = project.write_generated(items, &remove, &label)?;
             Ok(BulkResponse {
                 snapshot: snapshot(project, "main"),
                 result,
@@ -2762,7 +2772,7 @@ pub async fn icon_pack_samples(
         let mut plan = pack.plan(&only);
         plan.retain(|name, _| only.contains(name));
         let (icons, _) = pack.draw(&plan, &painter);
-        Ok(icons.into_iter().map(|(path, data)| GeneratedFile { path, data }).collect())
+        Ok(icons.into_iter().map(|(path, data)| GeneratedFile { path, data, nine: None }).collect())
     })
     .await
 }

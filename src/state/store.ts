@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { DesignerStatus } from '../lib/api';
+import type { ColorEdits } from '../lib/colorTokens';
 import type {
   AdbLogEntry,
   AdbStatus,
@@ -176,6 +177,8 @@ export interface StoreState {
   selectionAnchor: string | null;
   refSelection: string[];
   drafts: Record<string, Draft>;
+  /** Colours changed on the Colours page and not written to the theme yet. */
+  colorEdits: ColorEdits;
   expanded: Set<string>;
   refExpanded: Set<string>;
   layout: Layout;
@@ -226,6 +229,7 @@ export const useStore = create<StoreState>(() => ({
   selectionAnchor: null,
   refSelection: [],
   drafts: {},
+  colorEdits: {},
   expanded: new Set(),
   refExpanded: new Set(),
   layout: loadLayout(),
@@ -320,8 +324,13 @@ export function pathExists(snapshot: ProjectSnapshot | null, index: Map<string, 
   return snapshot.files.some((f) => f.path.startsWith(prefix));
 }
 
+/** Edits that are not in the open theme yet: text drafts and colours. */
+export function hasPendingEdits(state: StoreState): boolean {
+  return Object.keys(state.drafts).length > 0 || Object.keys(state.colorEdits).length > 0;
+}
+
 export function hasUnsavedWork(state: StoreState = getState()): boolean {
-  return !!state.project?.dirty || Object.keys(state.drafts).length > 0;
+  return !!state.project?.dirty || hasPendingEdits(state);
 }
 
 /** The package a slot names, or null when nothing is open there. */

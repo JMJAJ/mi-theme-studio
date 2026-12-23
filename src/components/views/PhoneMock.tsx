@@ -6,7 +6,10 @@
 // counted from the bottom edge, like the launcher lays them out.
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, resourceUrl } from '../../lib/api';
+import { BATTERY_LEVEL } from '../../lib/iconMaker';
+import { artLookup } from '../../lib/pictureCatalog';
 import type { FileInfo } from '../../lib/types';
+import { useStore } from '../../state/store';
 import { argb, PhoneWidget } from './MamlPreview';
 
 /** Measured on HyperOS, in screen widths. */
@@ -15,6 +18,7 @@ const M = {
   statusPadL: 0.098,
   statusPadR: 0.09,
   statusFont: 0.041,
+  sign: 0.0509, // status bar icons, 20 dp
   icon: 0.152, // launcher icon box (theme icons carry their own transparent margin)
   cols: [0.149, 0.382, 0.617, 0.851], // column centres
   lastRow: 0.617, // centre of the bottom grid row, from the bottom
@@ -152,7 +156,33 @@ function Battery({ w, level, color }: { w: number; level: number; color: string 
   );
 }
 
-export function StatusBar({ w, left, font, dark, onClick }: { w: number; left: string; font?: string; dark?: boolean; onClick?: () => void }) {
+const NO_FILES: FileInfo[] = [];
+
+/** A status bar icon of the theme at its height on the phone, 20 dp. */
+function ThemeSign({ file, w }: { file: FileInfo; w: number }) {
+  return <img src={resourceUrl('main', file.path, file.rev)} alt="" draggable={false} style={{ height: w * M.sign, width: 'auto', display: 'block', margin: `0 ${-w * 0.006}px` }} />;
+}
+
+/** The theme's battery: its frame, and the level cut off at the charge. */
+export function ThemeBattery({ frame, level, height, charge, color }: { frame: FileInfo; level: FileInfo | undefined; height: number; charge: number; color: string }) {
+  const { x, y, w, h } = BATTERY_LEVEL;
+  const pct = (v: number, of: number) => `${(v / of) * 100}%`;
+  return (
+    <span style={{ position: 'relative', display: 'block', height, width: height * (92 / 61) }}>
+      <img src={resourceUrl('main', frame.path, frame.rev)} alt="" draggable={false} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }} />
+      <span style={{ position: 'absolute', left: pct(x, 92), top: pct(y, 61), width: pct(w, 92), height: pct(h, 61), clipPath: `inset(0 ${100 - charge * 100}% 0 0)`, background: level ? undefined : color, borderRadius: level ? undefined : height * 0.06 }}>
+        {level && <img src={resourceUrl('main', level.path, level.rev)} alt="" draggable={false} style={{ width: '100%', height: '100%', display: 'block' }} />}
+      </span>
+    </span>
+  );
+}
+
+export function StatusBar({ w, left, font, dark, night, onClick }: { w: number; left: string; font?: string; dark?: boolean; /** Dark mode: the phone reads its pictures there. */ night?: boolean; onClick?: () => void }) {
+  const files = useStore((s) => s.project?.files) ?? NO_FILES;
+  const art = useMemo(() => {
+    const look = artLookup(files, night ? 'night' : 'light');
+    return { signal: look.item('signal', dark), wifi: look.item('wifi', dark), battery: look.item('battery', dark), level: look.item('battery-level', dark) };
+  }, [files, dark, night]);
   const color = dark ? 'rgba(0,0,0,0.88)' : '#fff';
   const fs = w * M.statusFont;
   const style: CSSProperties = {
@@ -182,10 +212,10 @@ export function StatusBar({ w, left, font, dark, onClick }: { w: number; left: s
     <>
       <span style={{ whiteSpace: 'nowrap' }}>{left}</span>
       <span style={{ display: 'flex', alignItems: 'center', gap: w * 0.016 }}>
-        <Signal h={w * 0.033} color={color} />
-        <Wifi h={w * 0.031} color={color} />
+        {art.signal ? <ThemeSign file={art.signal} w={w} /> : <Signal h={w * 0.033} color={color} />}
+        {art.wifi ? <ThemeSign file={art.wifi} w={w} /> : <Wifi h={w * 0.031} color={color} />}
         <span style={{ display: 'flex', alignItems: 'center', gap: w * 0.008, marginLeft: w * 0.006 }}>
-          <Battery w={w * 0.058} level={0.82} color={color} />
+          {art.battery ? <ThemeBattery frame={art.battery} level={art.level} height={w * M.sign} charge={0.82} color={color} /> : <Battery w={w * 0.058} level={0.82} color={color} />}
           <span style={{ fontSize: w * 0.035 }}>82%</span>
         </span>
       </span>
@@ -223,6 +253,12 @@ export function usePageDots(files: FileInfo[], dark: boolean) {
     const off = (dark && find('workspace_seekpoint_normal_dark')) || find('workspace_seekpoint_normal');
     return on && off ? { on, off } : null;
   }, [files, dark]);
+}
+
+/** Where the 4x2 clock widget lies on a launcher page: the cells of its top two rows. */
+export function clockWidgetBox(w: number, h: number) {
+  const height = w * M.rowPitch * 2;
+  return { top: h - w * (M.lastRow + (gridRows(w, h) - 0.5) * M.rowPitch), height };
 }
 
 /** How many icon rows fit on a launcher page of this shape (6 on a 20:9 phone). */
@@ -320,9 +356,9 @@ export function HomeScreen({
   const nodes: ReactNode[] = [];
   if (page === 'home' && clock && rows >= 4) {
     // The 4x2 widget fills the cells of the top two rows.
-    const height = w * M.rowPitch * 2;
+    const { top, height } = clockWidgetBox(w, h);
     nodes.push(
-      <div key="clock" style={{ position: 'absolute', left: 0, top: rowY(0) - (w * M.rowPitch) / 2, width: w, height }}>
+      <div key="clock" style={{ position: 'absolute', left: 0, top, width: w, height }}>
         <PhoneWidget path={clock} width={w} height={height} font={font} />
       </div>,
     );

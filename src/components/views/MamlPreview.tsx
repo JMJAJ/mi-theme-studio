@@ -4,7 +4,7 @@
 // Lock screen page you can click any piece to edit it, or drag it to move it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { create } from 'zustand';
-import { AlertTriangle, AlignCenterVertical, ArrowLeftRight, BatteryCharging, CalendarDays, Circle as CircleIcon, CircleDashed, Clock, ClipboardPaste, Copy, CopyPlus, Footprints, Group as GroupIcon, Ungroup as UngroupIcon, FileArchive, Image as ImageIcon, Info, Loader2, Minus, Package, PackagePlus, Pause, Play, Plus, RectangleHorizontal, Sparkles, Trash2, Type, X, Zap, CloudSun, BatteryMedium } from 'lucide-react';
+import { AlertTriangle, AlignCenterVertical, ArrowLeftRight, BatteryCharging, CalendarDays, Circle as CircleIcon, CircleDashed, Clock, ClipboardPaste, Copy, CopyPlus, Footprints, Group as GroupIcon, Ungroup as UngroupIcon, FileArchive, Image as ImageIcon, Info, Loader2, Minus, Package, PackagePlus, Pause, Play, Plus, RectangleHorizontal, Sparkles, Trash2, Type, X, Zap, CloudSun, CloudSnow, BatteryMedium, Wallpaper as WallpaperIcon } from 'lucide-react';
 import { api, errorMessage, resourceUrl } from '../../lib/api';
 import { evalNumber, evalString, evaluate, formatDate, formatWithParas, systemVars, type Vars } from '../../lib/maml';
 import { BASIC_BLOCKS, LOCK_BLOCKS, imageBlock, insertBlock, pageGroupOrdinal, type LockBlock } from '../../lib/mamlBlocks';
@@ -13,15 +13,20 @@ import { BLOCK_IDS } from '../../lib/mamlRecipes';
 import { SAMPLE_COLUMNS } from '../../lib/sampleData';
 import { usePendingBlock } from '../../state/guide';
 import { absOffset, extractSnippet, pasteSnippet, type Snippet } from '../../lib/mamlCopy';
+import { insertFlock, setMotion, type Flock, type Motion } from '../../lib/mamlMotion';
 import { groupElements, lenientXml, removeElements, setAttributes, ungroupElement } from '../../lib/mamlEdit';
 import { openContextMenu } from '../common/Menu';
 import type { FileInfo, Slot } from '../../lib/types';
 import * as A from '../../state/actions';
+import { pickPictures } from '../../state/looks';
+import { readSource } from '../../state/pictures';
 import { slotSnapshot, toast, useStore } from '../../state/store';
 import { previewDate, previewVariableOverrides, usePreviewGlobals } from '../../state/previewGlobals';
 import { itemReader, saveToInventory, slotReader, useInventory, type ByteReader, type InventoryItem } from '../../state/inventory';
 import { refreshDownloads, useThemeStore } from '../../state/themeStore';
 import { InventoryPanel } from './LockKit';
+import { changeLockWallpaper, FlockDialog, homeBehind, LockStarters, type NewPicture } from './LockMaker';
+import { clockWidgetBox } from './PhoneMock';
 import { themeFontFile, usePackageFont } from '../common/themeFont';
 import { findWallpaper } from './PreviewView';
 import { MamlInspector } from './MamlInspector';
@@ -750,7 +755,7 @@ export function buildScene(doc: Document, ord: Map<Element, number>, o: SceneOpt
   const lock = root.tagName === 'Lockscreen';
   const sw = Number(root.getAttribute('screenWidth')) || 1080;
   const w = lock ? sw : Number(root.getAttribute('width')) || Number(root.getAttribute('w')) || sw;
-  const h = lock ? Math.round(sw * o.phone) : o.aspect ? Math.round(w * o.aspect) : Number(root.getAttribute('height')) || Number(root.getAttribute('h')) || Math.round(sw * 0.46);
+  const h = lock ? Math.round(sw * o.phone) : o.aspect ? Math.round(w * o.aspect) : Number(root.getAttribute('height')) || Number(root.getAttribute('h')) || Math.round(clockWidgetBox(sw, sw).height);
   const ctx: Ctx = { vars: systemVars(w, h, o.now), dir: o.dir, files: o.files, wallpaper: o.wallpaper, wallpaperSlot: o.wallpaperSlot, now: o.now, t: o.t, slot: o.slot, ord, unknown: new Set(), url: o.url };
   if (ctx.wallpaper) {
     ctx.vars.set('wall.bmp_width', ctx.wallpaper.width ?? w);
@@ -920,11 +925,20 @@ export function useMamlScene(
     return buildScene(good.doc, good.ord, { phone, aspect: opts.aspect, dir: manifest.path.replace(/manifest\.xml$/i, ''), files, wallpaper: opts.wallpaper ? opts.wallpaper.file : findWallpaper(projectFiles, true), wallpaperSlot: opts.wallpaper?.slot, now: opts.now ?? previewDate(now, globalTime), t: opts.animate ? t : null, slot, config, globals: globalOverrides, overrides, columns: opts.columns });
   }, [good, manifest, files, now, opts.now, opts.columns, t, screen, projectFiles, opts.animate, opts.ratio, opts.aspect, slot, config, overrideKey, globalTime, globalOverrides, opts.wallpaper?.file, opts.wallpaper?.slot]);
 
-  /** Write a new manifest text: shown at once, then saved (undoable). */
-  const apply = async (next: string) => {
+  /** Write a new manifest text, and files it needs with it: shown at once, then saved as one step to undo. */
+  const apply = async (next: string, needs: { path: string; bytes: Uint8Array }[] = [], label = 'Edit layout') => {
     if (!manifest || slot !== 'main') return false;
+    if (!needs.length) {
+      setSaved(next);
+      return A.writeText(manifest.path, next);
+    }
+    if (!(await A.writeGenerated([...needs, { path: manifest.path, bytes: new TextEncoder().encode(next) }], label))) return false;
+    useStore.setState((s) => {
+      const { [manifest.path]: _gone, ...drafts } = s.drafts;
+      return { drafts };
+    });
     setSaved(next);
-    return A.writeText(manifest.path, next);
+    return true;
   };
 
   return { manifests, manifest, scene, pages, config, error: parsed && !parsed.doc && !lastGood.current ? 'The manifest is not valid XML, so it cannot be drawn.' : error, text, elements: good?.elements ?? [], apply };
@@ -1443,6 +1457,11 @@ export function MamlCanvas({
                 startMove([grabbed], () => onSelect!(pick()));
                 return;
               }
+              if (grabbed !== undefined && grabbed !== ords[0] && grabbable(grabbed)) {
+                // The selected piece moves even from under another one; a click still picks the one on top.
+                startMove([grabbed], () => onSelect!(pick()));
+                return;
+              }
               const ord = pick();
               onSelect!(ord);
               if (ord !== null) startMove([ord]);
@@ -1854,7 +1873,7 @@ export function AlignToggle({ small = true }: { small?: boolean }) {
 }
 
 /** Groups made with Group (Ctrl+G): a click on any piece in one picks the whole group. */
-const GROUP_NAME = /^mts_group_\d+$/;
+const GROUP_NAME = /^mts_(group|flock)_\d+$/;
 export const isUserGroup = (el: Element | undefined | null) => !!el && el.tagName === 'Group' && GROUP_NAME.test(el.getAttribute('name') ?? '');
 
 /** Add a pixel offset to an x/y value, keeping formulas as formulas. */
@@ -1868,6 +1887,9 @@ export function nudge(value: string | null, d: number) {
   }
   return d < 0 ? `${v}-${Math.abs(d)}` : `${v}+${d}`;
 }
+
+/** Takes pictures dropped on the lock screen being edited, at a point of the window. */
+export const lockDrop: { take: ((paths: string[], x: number, y: number) => void) | null } = { take: null };
 
 export function MamlPreview({ componentId }: { componentId: string }) {
   const project = useStore((s) => s.project)!;
@@ -1931,6 +1953,15 @@ export function MamlPreview({ componentId }: { componentId: string }) {
   // A widget sent from the Guide's recipe gallery: add it once the lock screen is drawn.
   const pending = usePendingBlock((s) => s.block);
   const addRef = useRef<((block: LockBlock, at?: { x: number; y: number }) => void) | null>(null);
+  const [flocking, setFlocking] = useState(false);
+  const dropRef = useRef<typeof lockDrop.take>(null);
+  useEffect(() => {
+    if (componentId !== 'lockscreen' && componentId !== 'widgets') return;
+    lockDrop.take = (...args) => dropRef.current?.(...args);
+    return () => {
+      lockDrop.take = null;
+    };
+  }, [componentId]);
   useEffect(() => {
     if (!pending || componentId !== 'lockscreen' || !scene?.lock || text === null || !addRef.current) return;
     const { title: named, at } = usePendingBlock.getState();
@@ -1941,6 +1972,7 @@ export function MamlPreview({ componentId }: { componentId: string }) {
   }, [pending, componentId, scene, text]);
 
   if (!manifests.length) {
+    if (componentId === 'lockscreen' || componentId === 'widgets') return <LockStarters font={font} widget={componentId === 'widgets'} />;
     return (
       <div className="empty">
         <Info />
@@ -1983,36 +2015,67 @@ export function MamlPreview({ componentId }: { componentId: string }) {
     void live.apply(next).then(() => select(done.ord));
   };
   addRef.current = addBlock;
-  /** Pick a picture on the computer, copy it next to the manifest and place it on the page. */
-  const addPicture = () => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/png,image/jpeg,image/webp';
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file || !scene) return;
+  /** File names for new pictures beside the manifest, none taken twice. */
+  const namesFor = (names: string[]) => {
+    const taken = new Set(mainFiles().sizes.keys());
+    return names.map((name) => {
+      const ext = (name.split('.').pop() ?? 'png').toLowerCase();
+      const stem = name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'picture';
+      let rel = `mts_images/${stem}.${ext}`;
+      for (let n = 2; taken.has(rel); n++) rel = `mts_images/${stem}_${n}.${ext}`;
+      taken.add(rel);
+      return rel;
+    });
+  };
+  /** Put pictures from disk on the page, their files beside the manifest: one step to undo. */
+  const addPictures = async (paths: string[], at?: { x: number; y: number }) => {
+    if (!paths.length || text === null || !scene) return;
+    const k = scene.w / 1080;
+    const rels = namesFor(paths.map((p) => p.split(/[\\/]/).pop() ?? 'picture.png'));
+    const group = pages && pageValue !== null ? pageGroupOrdinal(elements, pages.name, pageValue) : null;
+    const needs: { path: string; bytes: Uint8Array }[] = [];
+    const ords: number[] = [];
+    let next = text;
+    for (const [i, path] of paths.entries()) {
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const bitmap = await createImageBitmap(file);
-        const k = scene.w / 1080;
+        const { image, bytes } = await readSource({ path });
         // At most 60% of the width or 40% of the height, in 1080-wide units.
-        const fit = Math.min(1, (648 * k) / bitmap.width, (scene.h * 0.4) / bitmap.height);
-        const w = Math.max(1, Math.round((bitmap.width / k) * fit));
-        const h = Math.max(1, Math.round((bitmap.height / k) * fit));
-        bitmap.close();
-        const taken = mainFiles().sizes;
-        const ext = (file.name.split('.').pop() ?? 'png').toLowerCase();
-        const stem = file.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'picture';
-        let rel = `mts_images/${stem}.${ext}`;
-        for (let n = 2; taken.has(rel); n++) rel = `mts_images/${stem}_${n}.${ext}`;
-        const ok = await A.writeGenerated([{ path: dir + rel, bytes }], `Add picture ${file.name}`);
-        if (!ok) return;
-        addBlock(imageBlock(rel, w, h));
+        const fit = Math.min(1, (648 * k) / image.width, (scene.h * 0.4) / image.height);
+        const w = Math.max(1, Math.round((image.width / k) * fit));
+        const h = Math.max(1, Math.round((image.height / k) * fit));
+        const y = at ? at.y - (h * k) / 2 : scene.h * 0.3 + i * 60 * k;
+        const done = insertBlock(next, imageBlock(rels[i], w, h), group ?? 0, scene.w, y, at ? at.x - (w * k) / 2 + i * 60 * k : (scene.w - w * k) / 2 + i * 60 * k);
+        if (!done) continue;
+        next = pages && pageValue !== null && group === null ? setAttributes(done.text, done.ord, { visibility: `eq(#${pages.name},${pageValue})` }) : done.text;
+        needs.push({ path: dir + rels[i], bytes });
+        ords.push(done.ord);
       } catch (e) {
-        toast('error', `Could not add “${file.name}”`, errorMessage(e));
+        toast('error', `Could not add “${path.split(/[\\/]/).pop()}”`, errorMessage(e));
       }
-    };
-    input.click();
+    }
+    if (ords.length && (await live.apply(next, needs, ords.length > 1 ? `Add ${ords.length} pictures` : 'Add picture'))) selectMany(ords);
+  };
+  const addPicture = () => void pickPictures(scene?.lock ? 'Pictures for the lock screen' : 'Pictures for the widget').then((paths) => addPictures(paths));
+  dropRef.current = (paths, x, y) => {
+    const r = canvasOf('main')?.getBoundingClientRect();
+    void addPictures(paths, r && scale ? { x: (x - r.left) / scale, y: (y - r.top) / scale } : undefined);
+  };
+  /** Falling or floating pictures, right above the wallpaper. */
+  const addFlock = async (pictures: NewPicture[], flock: Flock) => {
+    if (text === null) return;
+    const rels = namesFor(pictures.map((p) => p.name));
+    const done = insertFlock(text, elements, pictures.map((p, i) => ({ src: rels[i], ratio: p.ratio })), flock);
+    if (!done || !(await live.apply(done.text, pictures.map((p, i) => ({ path: dir + rels[i], bytes: p.bytes })), 'Add falling pictures'))) return;
+    select(done.ord);
+    setPlaying(true);
+  };
+  const move = (ord: number, motion: Motion | null) => {
+    const canvas = canvasOf('main');
+    const piece = elements[ord];
+    if (text === null || !piece || !canvas) return;
+    const covers = measurePieces(canvas, [ord], scale) ?? { x: 0, y: 0, w: 0, h: 0 };
+    void live.apply(setMotion(text, ord, piece, elements, motion, covers));
+    if (motion) setPlaying(true);
   };
   const BASIC_ICON: Record<string, typeof Type> = { text: Type, clock: Clock, date: CalendarDays, level: BatteryMedium, rect: RectangleHorizontal, circle: CircleIcon, ring: CircleDashed, line: Minus };
   const WIDGET_ICON: Record<string, typeof Type> = { battery: BatteryMedium, weather: CloudSun, steps: Footprints, charging: Zap };
@@ -2023,17 +2086,17 @@ export function MamlPreview({ componentId }: { componentId: string }) {
     openContextMenu({ clientX: r.left, clientY: r.bottom + 4, preventDefault: () => {} }, [
       { heading: `Add to ${pageLabel}` },
       ...basics.map((b) => ({ label: b.label, icon: BASIC_ICON[b.id], onSelect: () => addBlock(b) })),
-      { label: 'Picture from computer…', icon: ImageIcon, onSelect: addPicture },
+      { label: 'Pictures from computer…', icon: ImageIcon, onSelect: addPicture },
+      ...(scene?.lock ? [{ label: 'Falling and floating pictures…', icon: CloudSnow, onSelect: () => setFlocking(true) }] : []),
       { heading: 'Live info' },
       ...info.map((b) => ({ label: b.label, icon: BASIC_ICON[b.id], onSelect: () => addBlock(b) })),
       { heading: 'Widgets' },
-      ...LOCK_BLOCKS.map((b) => ({ label: b.label, icon: WIDGET_ICON[b.id] ?? Package, onSelect: () => addBlock(b) })),
-      'separator',
-      { label: 'More widgets in the recipe gallery…', icon: Sparkles, onSelect: () => openGuide('recipes') },
+      ...LOCK_BLOCKS.filter((b) => scene?.lock || b.id !== 'charging').map((b) => ({ label: b.label, icon: WIDGET_ICON[b.id] ?? Package, onSelect: () => addBlock(b) })),
+      ...(scene?.lock ? (['separator', { label: 'More widgets in the recipe gallery…', icon: Sparkles, onSelect: () => openGuide('recipes') }] as const) : []),
     ]);
   };
   const dir = manifest.path.replace(/manifest\.xml$/i, '');
-  const pageLabel = pages && pageValue !== null ? `page ${pages.values.indexOf(pageValue) + 1}` : 'the lock screen';
+  const pageLabel = pages && pageValue !== null ? `page ${pages.values.indexOf(pageValue) + 1}` : scene?.lock ? 'the lock screen' : 'the widget';
   const mainFiles = () => slotReader(project.files, 'main', dir);
   const refDir = ref.manifest ? ref.manifest.path.replace(/manifest\.xml$/i, '') : '';
   const refFiles = () => slotReader(reference?.files ?? [], 'ref', refDir);
@@ -2069,16 +2132,12 @@ export function MamlPreview({ componentId }: { componentId: string }) {
       targetConfig: new Set((live.config ?? []).map(([id]) => id)),
     });
     if (!done) return toast('error', `Could not add “${snippet.name}” here`);
-    if (done.writes.length) {
-      try {
-        const bytes = await Promise.all(done.writes.map((w) => read(w.from)));
-        const ok = await A.writeGenerated(done.writes.map((w, i) => ({ path: dir + w.to, bytes: bytes[i] })), `Copy pictures of ${snippet.name}`);
-        if (!ok) return;
-      } catch (e) {
-        return toast('error', `Could not copy the pictures of “${snippet.name}”`, errorMessage(e));
-      }
+    try {
+      const needs = await Promise.all(done.writes.map(async (w) => ({ path: dir + w.to, bytes: await read(w.from) })));
+      if (!(await live.apply(done.text, needs, `Add ${snippet.name}`))) return;
+    } catch (e) {
+      return toast('error', `Could not copy the pictures of “${snippet.name}”`, errorMessage(e));
     }
-    await live.apply(done.text);
     select(done.ord);
     const notes = [
       done.writes.length ? `${done.writes.length} picture${done.writes.length === 1 ? '' : 's'} copied${done.writes.some((w) => w.to !== w.from) ? ' into their own folder (names were taken)' : ''}` : '',
@@ -2299,10 +2358,15 @@ export function MamlPreview({ componentId }: { componentId: string }) {
             ))}
           </div>
         )}
+        {scene && (
+          <button className="btn btn-sm btn-primary" onClick={openAdd} title="Add text, a clock, shapes, a picture or a widget">
+            <Plus /> Add
+          </button>
+        )}
         {scene?.lock && (
           <>
-            <button className="btn btn-sm btn-primary" onClick={openAdd} title="Add text, a clock, shapes, a picture or a widget to this page">
-              <Plus /> Add
+            <button className="btn btn-sm" onClick={() => void changeLockWallpaper()} title="Use another picture behind everything">
+              <WallpaperIcon /> Wallpaper…
             </button>
             <button className="btn btn-sm" aria-pressed={invOpen} onClick={() => toggleInv(!invOpen)} title="Pieces you saved from any theme, and working widgets (battery, weather, steps, charging). Click one to add it to this page.">
               <Package /> Inventory
@@ -2336,7 +2400,7 @@ export function MamlPreview({ componentId }: { componentId: string }) {
             <Loader2 className="spin" />
           ) : (
             <div className="maml-pages">
-              <div className={`maml-frame is-main ${scene.lock ? 'is-phone' : ''}`} style={{ width: scene.w * scale, height: scene.h * scale }}>
+              <div className={`maml-frame is-main ${scene.lock ? 'is-phone' : ''}`} data-drop-lock style={{ width: scene.w * scale, height: scene.h * scale, ...(scene.lock || componentId !== 'widgets' ? {} : homeBehind(findWallpaper(project.files, false), scene.w * scale)) }}>
                 <MamlCanvas scene={scene} scale={scale} font={font} selected={selected} extra={extra} onSelect={select} onSelectMany={selectMany} onEdit={edit} onContext={scene.lock ? mainContext : undefined} lift={lift} />
               </div>
               {refScene && reference && (
@@ -2391,8 +2455,9 @@ export function MamlPreview({ componentId }: { componentId: string }) {
             </div>
           )}
         </div>
-        <MamlInspector manifest={manifest} text={text} elements={elements} selected={selected} extra={extra} scene={scene} onSelect={select} onSelectMany={selectMany} onCommit={commit} onSave={scene?.lock ? (ords) => save('main', ords) : undefined} onGroup={scene?.lock ? groupSel : undefined} onUngroup={scene?.lock ? ungroupSel : undefined} />
+        <MamlInspector manifest={manifest} text={text} elements={elements} selected={selected} extra={extra} scene={scene} onSelect={select} onSelectMany={selectMany} onCommit={commit} onSave={scene?.lock ? (ords) => save('main', ords) : undefined} onGroup={scene?.lock ? groupSel : undefined} onUngroup={scene?.lock ? ungroupSel : undefined} onMotion={move} />
       </div>
+      {flocking && <FlockDialog font={font} onAdd={addFlock} onClose={() => setFlocking(false)} />}
     </div>
   );
 }

@@ -37,6 +37,17 @@ pub struct Container {
     pub compression: Compression,
 }
 
+impl Container {
+    /// An archive made in the app, with nothing in it yet.
+    fn new_empty() -> Self {
+        Self {
+            original: None,
+            original_children: Vec::new(),
+            compression: Compression::Stored,
+        }
+    }
+}
+
 /// Whose work a file is, when it was taken from another theme or pack.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Credit {
@@ -587,6 +598,48 @@ impl Project {
         self.write_files(items, policy, label, None)
     }
 
+    /// Write files made in the app over what is there, making the component
+    /// archives they belong in, and take `remove` out in the same undo step.
+    pub fn write_generated(
+        &mut self,
+        items: Vec<(String, Vec<u8>)>,
+        remove: &[String],
+        label: &str,
+    ) -> AppResult<BulkResult> {
+        self.transact(label, |tx| {
+            let mut result = BulkResult::default();
+            for path in remove {
+                if tx.project.files.contains_key(path) && !items.iter().any(|(p, _)| p == path) {
+                    tx.set(path, None);
+                }
+            }
+            for (path, data) in items {
+                let (outer, inner) = split_nested(&path);
+                if inner.is_some() && !tx.project.containers.contains_key(outer) {
+                    let outer = outer.to_string();
+                    validate_name(&outer).map_err(|issue| path_error(&outer, issue))?;
+                    if tx.project.path_exists(&outer) {
+                        return Err(AppError::conflict(format!("`{outer}` already exists.")));
+                    }
+                    tx.set_container(&outer, Some(Arc::new(Container::new_empty())));
+                }
+                let compression = match tx.project.files.get(&path) {
+                    Some(old) => {
+                        result.overwritten.push(path.clone());
+                        old.compression
+                    }
+                    None => {
+                        tx.project.check_new_path(&path, &BTreeSet::new())?;
+                        tx.project.default_compression(&path)
+                    }
+                };
+                tx.set(&path, Some(Blob::new(data, compression)));
+                result.written.push(path);
+            }
+            Ok(result)
+        })
+    }
+
     /// Bring in files from outside: `credit` says whose they are (`None`: the user's own).
     pub fn bring_in(
         &mut self,
@@ -927,13 +980,8 @@ impl Project {
         if self.path_exists(name) {
             return Err(AppError::conflict(format!("`{name}` already exists.")));
         }
-        let container = Arc::new(Container {
-            original: None,
-            original_children: Vec::new(),
-            compression: Compression::Stored,
-        });
         self.transact(&format!("Create component {name}"), |tx| {
-            tx.set_container(name, Some(container));
+            tx.set_container(name, Some(Arc::new(Container::new_empty())));
             Ok(())
         })
     }

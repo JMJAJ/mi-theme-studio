@@ -6,6 +6,7 @@ import { api } from '../../lib/api';
 import { formatBytes, plural } from '../../lib/format';
 import type { MetadataView } from '../../lib/types';
 import * as A from '../../state/actions';
+import { openPreviews } from './PreviewGenerator';
 import { formatVersion, useThemeCompatibility } from '../../state/compat';
 import { useStore } from '../../state/store';
 
@@ -52,7 +53,7 @@ export function ExportChecklist() {
   checks.push(
     has('previews')
       ? { state: 'ok', title: 'Has preview pictures', why: 'Theme Manager shows these as the theme’s cover and screenshots.' }
-      : { state: 'warn', title: 'No preview pictures', why: 'Without files in preview/ the theme has a blank cover in Theme Manager. It still applies.', fix: { label: 'Add previews', run: () => A.goTo('design', 'previews') } },
+      : { state: 'warn', title: 'No preview pictures', why: 'Without files in preview/ the theme has a blank cover in Theme Manager. It still applies.', fix: { label: 'Draw previews', run: openPreviews } },
   );
 
   if (!validation) {

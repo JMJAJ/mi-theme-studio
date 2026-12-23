@@ -1,14 +1,18 @@
 // Makes the theme's preview/ pictures (the covers Theme Manager shows) from the
-// same mock-ups as the Preview view: launcher pages, lock screen pages, icon
-// pages, the recent apps screen ("statusbar" in Theme Manager's naming) and
-// Messaging ("mms"). Each screen is laid out off-screen at full resolution,
-// rasterized to JPEG, shown for review, and only saved when asked.
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+// same drawings as the rest of the app: launcher pages, lock screen pages, icon
+// pages, the system screens ("statusbar" in Theme Manager's naming), the dialer
+// ("contact") and Messages ("mms"). Each screen is laid out off-screen at full
+// resolution, rasterized to JPEG, shown for review, and only saved when asked.
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { create } from 'zustand';
 import { toJpeg } from 'html-to-image';
 import { ArrowLeft, ArrowRight, Check, Images, LayoutGrid, Loader2, RefreshCw } from 'lucide-react';
 import { resourceUrl } from '../../lib/api';
 import { fileName } from '../../lib/paths';
+import type { Mode } from '../../lib/colorTokens';
+import type { SlotId, SurfaceId } from '../../lib/surfacePreview';
 import type { FileInfo } from '../../lib/types';
+import { usePreviewGlobals } from '../../state/previewGlobals';
 import { useStore } from '../../state/store';
 import * as A from '../../state/actions';
 import { Modal } from '../common/Modal';
@@ -17,8 +21,8 @@ import { PhoneLockScreen, useClockWidgetPath, useHasLockLayout, useLockPages } f
 import { gridRows, HomeScreen, StatusBar, SystemLockClock, useHomeColors, usePageDots, useWallpaperTone, type HomeIcon } from './PhoneMock';
 import { findWallpaper, pickIcons, useClock } from './PreviewView';
 import { defaultLayout, HomeLayoutEditor, normalizeLayout, type HomeLayout } from './HomeLayoutEditor';
-
-const SYSTEM_FONT = 'MiSans, "Mi Sans", Roboto, "Segoe UI", system-ui, sans-serif';
+import { SurfaceFrame } from './SurfaceFrame';
+import { useSurfaceModel } from './surfaceModel';
 
 interface Shot {
   /** File name stem after the language prefix, e.g. launcher_0. */
@@ -32,51 +36,39 @@ const GROUPS: [string, string][] = [
   ['launcher', 'Home screen'],
   ['lockscreen', 'Lock screen'],
   ['icons', 'Icons'],
-  ['statusbar', 'Recent apps (status bar)'],
+  ['statusbar', 'System screens'],
+  ['contact', 'Phone'],
   ['mms', 'Messages'],
 ];
 
-// ---------- small helpers ----------
+/** System screens by the preview names real themes use: statusbar_0 is Recents, statusbar_1 the control center. */
+const SYSTEM_SHOTS: [string, string, SurfaceId, string][] = [
+  ['statusbar_0', 'statusbar', 'recents', 'Recent apps'],
+  ['statusbar_1', 'statusbar', 'control', 'Control center'],
+  ['statusbar_2', 'statusbar', 'shade', 'Notifications'],
+  ['statusbar_3', 'statusbar', 'settings', 'Settings'],
+  ['contact_0', 'contact', 'phone', 'Phone'],
+  ['mms_0', 'mms', 'messages', 'Messages · list'],
+  ['mms_1', 'mms', 'chat', 'Messages · chat'],
+];
 
-/** A strong colour from an icon (its most saturated pixels on average), for app accents. */
-function useIconAccent(file: FileInfo | undefined, fallback: string) {
-  const [color, setColor] = useState(fallback);
-  useEffect(() => {
-    setColor(fallback);
-    if (!file) return;
-    let cancelled = false;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      try {
-        const c = document.createElement('canvas');
-        c.width = c.height = 32;
-        const g = c.getContext('2d', { willReadFrequently: true })!;
-        g.drawImage(img, 0, 0, 32, 32);
-        const d = g.getImageData(0, 0, 32, 32).data;
-        let r = 0, gg = 0, b = 0, n = 0;
-        for (let i = 0; i < d.length; i += 4) {
-          if (d[i + 3] < 160) continue;
-          const max = Math.max(d[i], d[i + 1], d[i + 2]);
-          const min = Math.min(d[i], d[i + 1], d[i + 2]);
-          if (max < 60 || (max - min) / max < 0.35) continue;
-          r += d[i];
-          gg += d[i + 1];
-          b += d[i + 2];
-          n++;
-        }
-        if (n > 12 && !cancelled) setColor(`rgb(${Math.round(r / n)}, ${Math.round(gg / n)}, ${Math.round(b / n)})`);
-      } catch {
-        /* keep the fallback */
-      }
-    };
-    img.src = `${resourceUrl('main', file.path, file.rev)}&accent`;
-    return () => {
-      cancelled = true;
-    };
-  }, [file?.path, file?.rev, fallback]);
-  return color;
+const NOTHING: ReadonlySet<SlotId> = new Set();
+/** 10:08, in minutes. */
+const COVER_TIME = 608;
+
+const usePreviewRequest = create<{ open: boolean }>(() => ({ open: false }));
+
+/** Open the preview generator from anywhere. */
+export const openPreviews = () => usePreviewRequest.setState({ open: true });
+
+export function PreviewHost() {
+  const open = usePreviewRequest((s) => s.open);
+  const hasProject = useStore((s) => !!s.project);
+  if (!open || !hasProject) return null;
+  return <PreviewGenerator onClose={() => usePreviewRequest.setState({ open: false })} onSaved={() => A.goTo('design', 'previews')} />;
 }
+
+// ---------- small helpers ----------
 
 /** Waits until a screen's pictures are loaded and its layout has stopped adding pieces. */
 async function settle(node: HTMLElement) {
@@ -124,242 +116,9 @@ function dataUrlBytes(url: string) {
   return bytes;
 }
 
-function iconFor(icons: HomeIcon[], label: string, index: number) {
-  return icons.find((i) => i.label === label) ?? icons[index % Math.max(1, icons.length)];
-}
-
-function Wallpaper({ file, blur = 0, dim = 0 }: { file: FileInfo | undefined; blur?: number; dim?: number }) {
-  return (
-    <>
-      {file ? (
-        <img
-          src={resourceUrl('main', file.path, file.rev)}
-          alt=""
-          style={{ position: 'absolute', inset: blur ? -blur * 2 : 0, width: blur ? `calc(100% + ${blur * 4}px)` : '100%', height: blur ? `calc(100% + ${blur * 4}px)` : '100%', objectFit: 'cover', filter: blur ? `blur(${blur}px)` : undefined }}
-        />
-      ) : (
-        <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(160deg, #2b2f3a, #141519)' }} />
-      )}
-      {dim > 0 && <div style={{ position: 'absolute', inset: 0, background: `rgba(0,0,0,${dim})` }} />}
-    </>
-  );
-}
-
-function GestureBar({ w, h, dark }: { w: number; h: number; dark?: boolean }) {
-  return <div style={{ position: 'absolute', left: w * 0.345, width: w * 0.31, top: h - w * 0.025, height: w * 0.011, borderRadius: w, background: dark ? 'rgba(0,0,0,0.75)' : 'rgba(255,255,255,0.85)', zIndex: 6 }} />;
-}
-
-// ---------- recent apps ----------
-
-function RecentCard({ w, title, kind, font }: { w: number; title: string; kind: 'clock' | 'list' | 'search'; font: string }) {
-  const u = w / 360;
-  const row: CSSProperties = { background: '#fff', borderRadius: 14 * u, padding: `${10 * u}px ${12 * u}px`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' };
-  const line = (width: string, h = 7, color = '#e4e4e7') => <div style={{ width, height: h * u, borderRadius: h * u, background: color }} />;
-  let body: ReactNode;
-  if (kind === 'clock') {
-    body = ['06:00', '07:00', '08:00'].map((t) => (
-      <div key={t} style={row}>
-        <div>
-          <div style={{ fontSize: 19 * u, color: '#555', fontWeight: 300 }}>{t}</div>
-          {line(`${30 * u}px`, 5)}
-        </div>
-        <div style={{ width: 28 * u, height: 16 * u, borderRadius: 16 * u, background: '#e4e4e7', position: 'relative' }}>
-          <div style={{ position: 'absolute', left: 2 * u, top: 2 * u, width: 12 * u, height: 12 * u, borderRadius: '50%', background: '#fff' }} />
-        </div>
-      </div>
-    ));
-  } else if (kind === 'list') {
-    body = [0.7, 0.55, 0.62, 0.48, 0.66].map((k, i) => (
-      <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 10 * u, padding: `${4 * u}px 0` }}>
-        <div style={{ width: 24 * u, height: 24 * u, borderRadius: '50%', background: '#e4e4e7', flex: 'none' }} />
-        {line(`${k * 100}%`, 8, '#d4d4d8')}
-      </div>
-    ));
-  } else {
-    body = (
-      <>
-        <div style={{ height: 30 * u, borderRadius: 30 * u, background: '#ececee', display: 'flex', alignItems: 'center', paddingLeft: 12 * u, gap: 8 * u }}>
-          <div style={{ width: 9 * u, height: 9 * u, borderRadius: '50%', border: `${1.5 * u}px solid #888` }} />
-          {line('45%', 6, '#bdbdc2')}
-        </div>
-        {[0.6, 0.45, 0.7, 0.5].map((k, i) => (
-          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 10 * u, padding: `${6 * u}px 0` }}>
-            <div style={{ width: 18 * u, height: 18 * u, borderRadius: 6 * u, background: '#e4e4e7', flex: 'none' }} />
-            {line(`${k * 100}%`, 7, '#d4d4d8')}
-          </div>
-        ))}
-      </>
-    );
-  }
-  return (
-    <div style={{ position: 'absolute', inset: 0, background: '#f7f7f8', borderRadius: 24 * u, overflow: 'hidden', fontFamily: font, padding: `${34 * u}px ${12 * u}px`, display: 'flex', flexDirection: 'column', gap: 8 * u }}>
-      <div style={{ fontSize: 22 * u, color: '#222', fontWeight: 400, padding: `0 ${4 * u}px ${6 * u}px` }}>{title}</div>
-      {body}
-    </div>
-  );
-}
-
-function RecentsScreen({ w, h, icons, wallpaper, font, time, clearIcon }: { w: number; h: number; icons: HomeIcon[]; wallpaper: FileInfo | undefined; font?: string; time: string; clearIcon: HomeIcon | undefined }) {
-  const family = font ? `${font}, ${SYSTEM_FONT}` : SYSTEM_FONT;
-  // The first four chosen apps, each card filled with a stand-in that suits it.
-  const apps = icons.slice(0, 4).map((ic, i) => ({
-    ic,
-    title: ic.label === 'Clock' ? 'Alarm' : ic.label === 'Messages' ? 'Messaging' : ic.label,
-    kind: (ic.label === 'Clock' ? 'clock' : ic.label === 'Contacts' || i % 2 ? 'list' : 'search') as 'clock' | 'list' | 'search',
-  }));
-  const cardW = w * 0.433;
-  const cardH = h * 0.425;
-  const cols = [w * 0.044, w * 0.523];
-  const rows = [h * 0.355, h * 0.872];
-  const icon = w * 0.053;
-  const clear = w * 0.124;
-  return (
-    <>
-      <Wallpaper file={wallpaper} blur={w * 0.03} dim={0.35} />
-      <StatusBar w={w} left={time} font={font} />
-      {apps.map((app, i) => {
-        const x = cols[i % 2];
-        const y = rows[Math.floor(i / 2)];
-        const ic = app.ic;
-        return (
-          <div key={ic.file.path} style={{ position: 'absolute', left: x, top: y - icon * 1.6, width: cardW, fontFamily: family, zIndex: 2 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: w * 0.028, height: icon, marginLeft: w * 0.027, marginBottom: icon * 0.6 }}>
-              <img src={resourceUrl('main', ic.file.path, ic.file.rev)} alt="" style={{ width: icon, height: icon, objectFit: 'contain' }} />
-              <span style={{ color: '#fff', fontSize: w * 0.032 }}>{ic.label}</span>
-            </div>
-            <div style={{ position: 'relative', width: cardW, height: cardH }}>
-              <RecentCard w={w} title={app.title} kind={app.kind} font={family} />
-            </div>
-          </div>
-        );
-      })}
-      <div style={{ position: 'absolute', left: (w - clear) / 2, top: h * 0.911 - clear / 2, width: clear, height: clear, borderRadius: '50%', background: clearIcon ? 'none' : '#fff', display: 'grid', placeItems: 'center', boxShadow: clearIcon ? undefined : `0 ${w * 0.006}px ${w * 0.03}px rgba(0,0,0,0.25)`, zIndex: 5 }}>
-        {clearIcon ? (
-          <img src={resourceUrl('main', clearIcon.file.path, clearIcon.file.rev)} alt="" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
-        ) : (
-          <svg width={clear * 0.36} height={clear * 0.36} viewBox="0 0 24 24" stroke="#111" strokeWidth="2.4" strokeLinecap="round">
-            <path d="M4 4 L20 20 M20 4 L4 20" />
-          </svg>
-        )}
-      </div>
-      <GestureBar w={w} h={h} />
-    </>
-  );
-}
-
-// ---------- messages ----------
-
-const CHATS = [
-  { name: 'Alex', text: 'See you at 7 then!', time: '18:42' },
-  { name: 'Mum', text: 'Did you get home okay?', time: '17:05' },
-  { name: 'Sam', text: 'Sent you the photos 📷', time: '14:20' },
-  { name: 'Jordan', text: 'Thanks, that works for me', time: 'Yesterday' },
-  { name: 'Taylor', text: 'Happy birthday! 🎉', time: 'Mon' },
-  { name: 'Robin', text: 'On my way', time: 'Sun' },
-];
-
-function GearIcon({ size, color }: { size: number; color: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.8" strokeLinejoin="round">
-      <path d="M12 2.5 20.2 7.25v9.5L12 21.5 3.8 16.75v-9.5Z" />
-      <circle cx="12" cy="12" r="3.2" />
-    </svg>
-  );
-}
-
-function MessagesList({ w, h, font, time, accent }: { w: number; h: number; font?: string; time: string; accent: string }) {
-  const u = w / 360;
-  const family = font ? `${font}, ${SYSTEM_FONT}` : SYSTEM_FONT;
-  return (
-    <div style={{ position: 'absolute', inset: 0, background: '#fbfbfb', fontFamily: family, color: '#111' }}>
-      <StatusBar w={w} left={time} font={font} dark />
-      <div style={{ position: 'absolute', right: 22 * u, top: 34 * u }}>
-        <GearIcon size={22 * u} color="#222" />
-      </div>
-      <div style={{ position: 'absolute', left: 22 * u, top: 72 * u, fontSize: 32 * u, fontWeight: 300 }}>Messaging</div>
-      <div style={{ position: 'absolute', left: 20 * u, right: 20 * u, top: 122 * u, height: 36 * u, borderRadius: 36 * u, background: '#efefef', display: 'flex', alignItems: 'center', gap: 10 * u, paddingLeft: 16 * u, color: '#666', fontSize: 14 * u }}>
-        <svg width={15 * u} height={15 * u} viewBox="0 0 24 24" fill="none" stroke="#777" strokeWidth="2.4" strokeLinecap="round">
-          <circle cx="10.5" cy="10.5" r="7" />
-          <path d="M16 16 L21 21" />
-        </svg>
-        Search messages
-      </div>
-      <div style={{ position: 'absolute', left: 0, right: 0, top: 176 * u }}>
-        {CHATS.map((c, i) => (
-          <div key={c.name} style={{ display: 'flex', alignItems: 'center', gap: 14 * u, padding: `${11 * u}px ${22 * u}px` }}>
-            <div style={{ width: 44 * u, height: 44 * u, borderRadius: '50%', background: accent, opacity: 0.25 + ((i * 37) % 60) / 100, flex: 'none', display: 'grid', placeItems: 'center', color: '#fff', fontSize: 18 * u, fontWeight: 500 }}>
-              {c.name[0]}
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <span style={{ fontSize: 16 * u, fontWeight: 500 }}>{c.name}</span>
-                <span style={{ fontSize: 11.5 * u, color: '#999' }}>{c.time}</span>
-              </div>
-              <div style={{ fontSize: 13 * u, color: '#888', marginTop: 3 * u, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.text}</div>
-            </div>
-          </div>
-        ))}
-      </div>
-      <div style={{ position: 'absolute', right: 22 * u, top: h - 96 * u, width: 56 * u, height: 56 * u, borderRadius: '50%', background: accent, display: 'grid', placeItems: 'center', boxShadow: `0 ${4 * u}px ${14 * u}px rgba(0,0,0,0.18)` }}>
-        <svg width={24 * u} height={24 * u} viewBox="0 0 24 24" stroke="#fff" strokeWidth="2" strokeLinecap="round">
-          <path d="M12 4v16M4 12h16" />
-        </svg>
-      </div>
-      <GestureBar w={w} h={h} dark />
-    </div>
-  );
-}
-
-function MessagesChat({ w, h, font, time, accent }: { w: number; h: number; font?: string; time: string; accent: string }) {
-  const u = w / 360;
-  const family = font ? `${font}, ${SYSTEM_FONT}` : SYSTEM_FONT;
-  const bubbles: { me: boolean; text: string }[] = [
-    { me: false, text: 'Hey! Are we still on for dinner tonight?' },
-    { me: true, text: 'Yes! Booked a table for 7 🍝' },
-    { me: false, text: 'Perfect. Should I bring anything?' },
-    { me: true, text: 'Just yourself 😄' },
-    { me: false, text: 'See you at 7 then!' },
-  ];
-  return (
-    <div style={{ position: 'absolute', inset: 0, background: '#fbfbfb', fontFamily: family, color: '#111' }}>
-      <StatusBar w={w} left={time} font={font} dark />
-      <div style={{ position: 'absolute', left: 0, right: 0, top: 44 * u, height: 52 * u, display: 'flex', alignItems: 'center', gap: 14 * u, padding: `0 ${18 * u}px` }}>
-        <svg width={20 * u} height={20 * u} viewBox="0 0 24 24" fill="none" stroke="#222" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M15 4 7 12l8 8" />
-        </svg>
-        <span style={{ fontSize: 19 * u, fontWeight: 500, flex: 1 }}>Alex</span>
-      </div>
-      <div style={{ position: 'absolute', left: 16 * u, right: 16 * u, top: 120 * u, display: 'flex', flexDirection: 'column', gap: 12 * u }}>
-        <div style={{ alignSelf: 'center', fontSize: 11.5 * u, color: '#999', marginBottom: 4 * u }}>Today 18:30</div>
-        {bubbles.map((b, i) => (
-          <div
-            key={i}
-            style={{
-              alignSelf: b.me ? 'flex-end' : 'flex-start',
-              maxWidth: '74%',
-              padding: `${11 * u}px ${15 * u}px`,
-              borderRadius: 20 * u,
-              background: b.me ? accent : '#ececee',
-              color: b.me ? '#fff' : '#222',
-              fontSize: 15 * u,
-              lineHeight: 1.35,
-            }}
-          >
-            {b.text}
-          </div>
-        ))}
-      </div>
-      <div style={{ position: 'absolute', left: 14 * u, right: 14 * u, top: h - 76 * u, height: 46 * u, borderRadius: 46 * u, background: '#efefef', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: `0 ${6 * u}px 0 ${18 * u}px`, color: '#999', fontSize: 14 * u }}>
-        Text message
-        <div style={{ width: 36 * u, height: 36 * u, borderRadius: '50%', background: accent, display: 'grid', placeItems: 'center' }}>
-          <svg width={17 * u} height={17 * u} viewBox="0 0 24 24" fill="#fff">
-            <path d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2z" />
-          </svg>
-        </div>
-      </div>
-      <GestureBar w={w} h={h} dark />
-    </div>
-  );
+function Wallpaper({ file }: { file: FileInfo | undefined }) {
+  if (!file) return <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(160deg, #2b2f3a, #141519)' }} />;
+  return <img src={resourceUrl('main', file.path, file.rev)} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />;
 }
 
 // ---------- the dialog ----------
@@ -407,13 +166,17 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
   const dots = usePageDots(files, tone.body);
   const lockPages = useLockPages();
   const hasLock = useHasLockLayout();
+  // Covers look alike when every clock shows the same time, not the minute they were drawn in.
+  const minutes = usePreviewGlobals((s) => s.timeMinutes);
+  useEffect(() => {
+    const before = usePreviewGlobals.getState().timeMinutes;
+    if (before === null) usePreviewGlobals.setState({ timeMinutes: COVER_TIME });
+    return () => usePreviewGlobals.setState({ timeMinutes: before });
+  }, []);
   const now = useClock();
   const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  const accent = useIconAccent(iconFor(candidates, 'Messages', 1)?.file, '#f5a623');
-  const clearIcon = useMemo(() => {
-    const hit = files.find((f) => f.kind === 'image' && (f.component === 'home' || f.component === 'systemui') && /(clear_all|recent[^/]*clear|clear[^/]*recent|btn_clear)[^/]*\.png$/i.test(f.path) && !/(pressed|_p\.png$)/i.test(f.path));
-    return hit ? { file: hit, label: 'clear' } : undefined;
-  }, [files]);
+  const model = useSurfaceModel();
+  const [mode, setMode] = useState<Mode>('light');
 
   const prefix = useMemo(() => {
     const names = files.filter((f) => f.component === 'previews').map((f) => fileName(f.path));
@@ -457,14 +220,15 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
       const grid = slotsOf(layout[key]);
       if (filled(grid)) out.push({ id: `icons_${n++}`, group: 'icons', label: `Icons · page ${n}`, node: home('apps', grid, false) });
     }
-    // Recent apps: the first four apps of the dock and the first home page.
-    const recent = [...dock, ...slotsOf(layout.home)].filter((i): i is HomeIcon => !!i).filter((i, k, all) => all.findIndex((x) => x.file.path === i.file.path) === k);
-
-    out.push({ id: 'statusbar_0', group: 'statusbar', label: 'Recent apps', node: <RecentsScreen w={w} h={h} icons={recent} wallpaper={homeWall} font={font} time={time} clearIcon={clearIcon} /> });
-    out.push({ id: 'mms_0', group: 'mms', label: 'Messages · list', node: <MessagesList w={w} h={h} font={font} time={time} accent={accent} /> });
-    out.push({ id: 'mms_1', group: 'mms', label: 'Messages · chat', node: <MessagesChat w={w} h={h} font={font} time={time} accent={accent} /> });
+    for (const [id, group, surface, label] of SYSTEM_SHOTS)
+      out.push({
+        id,
+        group,
+        label,
+        node: <SurfaceFrame surface={surface} dark={mode === 'night'} width={w} height={h} slots={model.slots[mode]} pictures={model.pictures} wallpaper={model.wallpaper} lightWall={tone.body} font={font} now={now} picked={NOTHING} sizes={model.sizes[mode]} art={model.art[mode]} />,
+      });
     return out;
-  }, [w, h, homeWall, lockWall, time, now, font, tone, lockTone, layout, byPath, colors, clock, dots, hasLock, lockPages, clearIcon, accent]);
+  }, [w, h, homeWall, lockWall, time, now, font, tone, lockTone, layout, byPath, colors, clock, dots, hasLock, lockPages, model, mode]);
 
   // Rendering: every screen mounted off-screen, captured one after another.
   const [run, setRun] = useState(0);
@@ -478,7 +242,7 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
   const nodes = useRef(new Map<string, HTMLDivElement>());
   const shotsRef = useRef(shots);
   shotsRef.current = shots;
-  const layoutKey = JSON.stringify(layout);
+  const layoutKey = JSON.stringify([layout, mode, minutes]);
   const layoutKeyRef = useRef(layoutKey);
   layoutKeyRef.current = layoutKey;
   const [drawnKey, setDrawnKey] = useState<string | null>(null);
@@ -580,7 +344,7 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
               <ArrowLeft /> Layout
             </button>
             <button className={`btn ${stale && !rendering ? 'btn-primary' : ''}`} disabled={rendering || saving} onClick={draw}>
-              <RefreshCw /> {stale ? 'Redraw with this layout' : 'Draw again'}
+              <RefreshCw /> {stale ? 'Draw with the changes' : 'Draw again'}
             </button>
             <button className={`btn ${stale ? '' : 'btn-primary'}`} disabled={rendering || saving || !chosen.size} onClick={() => void save()}>
               {saving ? <Loader2 className="spin" /> : <Check />} Add {chosen.size} to theme
@@ -598,12 +362,45 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
         </button>
       </div>
       {tab === 'layout' ? (
-        <HomeLayoutEditor layout={layout} onChange={setLayout} candidates={candidates} defaults={defaults} rows={rows} ratio={h / w} wallpaper={homeWall} hasClock={!!clock && rows >= 4} />
+        <HomeLayoutEditor layout={layout} onChange={setLayout} candidates={candidates} defaults={defaults} rows={rows} ratio={h / w} wallpaper={homeWall} clock={rows >= 4 ? clock : null} font={font} />
       ) : (
       <>
       <p className="faint" style={{ fontSize: 12.5, margin: 0 }}>
-        Drawn at {w} × {h} from your layout and the theme's wallpaper, icons, font, launcher colours and lock screen, saved as preview/{prefix}*.jpg. Files with the same names are replaced. The recent apps and Messages screens are generic stand-ins showing the theme's icons, font and wallpaper.
+        Drawn at {w} × {h} from this theme's own wallpapers, icons, colours, pictures, font and lock screen, saved as preview/{prefix}*.jpg. Files with the same names are replaced.
       </p>
+      <div className="row" style={{ gap: 8 }}>
+        <span className="muted">System screens, Phone and Messages in</span>
+        <div className="segmented" role="group" aria-label="Preview mode">
+          {(['light', 'night'] as const).map((m) => (
+            <button
+              key={m}
+              aria-pressed={mode === m}
+              disabled={rendering || saving}
+              onClick={() => {
+                if (m === mode) return;
+                setMode(m);
+                setRun((r) => r + 1);
+              }}
+            >
+              {m === 'light' ? 'Light mode' : 'Dark mode'}
+            </button>
+          ))}
+        </div>
+        <label className="row muted" style={{ gap: 8, marginLeft: 12 }}>
+          Clocks show
+          <input
+            type="time"
+            className="input"
+            style={{ width: 96 }}
+            disabled={rendering || saving}
+            value={minutes === null ? '' : `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`}
+            onChange={(e) => {
+              const [hours, mins] = e.target.value.split(':').map(Number);
+              if (Number.isFinite(hours) && Number.isFinite(mins)) usePreviewGlobals.setState({ timeMinutes: hours * 60 + mins });
+            }}
+          />
+        </label>
+      </div>
       {rendering ? (
         <div className="row" style={{ gap: 8, padding: '24px 0', justifyContent: 'center' }}>
           <Loader2 className="spin" /> Drawing {Math.min(progress + 1, shots.length)} of {shots.length}…

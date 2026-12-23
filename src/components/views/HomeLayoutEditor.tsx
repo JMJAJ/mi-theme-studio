@@ -6,7 +6,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eraser, Search, Wand2, X } from 'lucide-react';
 import { resourceUrl } from '../../lib/api';
 import type { FileInfo } from '../../lib/types';
-import type { HomeIcon } from './PhoneMock';
+import { PhoneWidget } from './MamlPreview';
+import { clockWidgetBox, type HomeIcon } from './PhoneMock';
 
 export type LayoutPage = 'home' | 'apps' | 'icons0' | 'icons1';
 export type Slots = (string | null)[];
@@ -63,7 +64,8 @@ export function HomeLayoutEditor({
   rows,
   ratio,
   wallpaper,
-  hasClock,
+  clock,
+  font,
 }: {
   layout: HomeLayout;
   onChange: (next: HomeLayout) => void;
@@ -74,7 +76,9 @@ export function HomeLayoutEditor({
   /** Screen height / width. */
   ratio: number;
   wallpaper: FileInfo | undefined;
-  hasClock: boolean;
+  /** The theme's clock widget, drawn over the page's top two rows. */
+  clock: string | null;
+  font?: string;
 }) {
   const [page, setPage] = useState<LayoutPage>('home');
   const [selected, setSelected] = useState<SlotRef | null>(null);
@@ -145,7 +149,7 @@ export function HomeLayoutEditor({
 
   const fillPage = () => {
     let next = layout;
-    const free = defaults.filter((p) => !used.has(p));
+    const free = [...new Set([...defaults, ...candidates.map((c) => c.file.path)])].filter((p) => !used.has(p));
     for (const r of order) if (!next[r.page][r.i] && free.length) next = set(r, free.shift()!, next);
     onChange(next);
   };
@@ -193,6 +197,7 @@ export function HomeLayoutEditor({
   const filter = query.trim().toLowerCase();
   const shown = filter ? candidates.filter((c) => c.label.toLowerCase().includes(filter) || c.file.path.toLowerCase().includes(filter)) : candidates;
   const phoneW = 216;
+  const clockBox = clockWidgetBox(phoneW, phoneW * ratio);
 
   return (
     <div className="hl-editor">
@@ -206,8 +211,12 @@ export function HomeLayoutEditor({
         </div>
         <div className="hl-phone" style={{ width: phoneW, height: phoneW * ratio }}>
           {wallpaper && <img className="hl-wall" src={resourceUrl('main', wallpaper.path, wallpaper.rev)} alt="" draggable={false} />}
+          {page === 'home' && clock && (
+            <div className="hl-clock" style={{ top: clockBox.top, height: clockBox.height }}>
+              <PhoneWidget path={clock} width={phoneW} height={clockBox.height} font={font} />
+            </div>
+          )}
           <div className="hl-grid">
-            {page === 'home' && hasClock && <div className="hl-clock">Theme clock widget</div>}
             <div className="hl-rows">
               {lines.map((line, r) => (
                 <div key={r} className="hl-row">
@@ -233,7 +242,7 @@ export function HomeLayoutEditor({
           <input className="input" placeholder={`Search ${candidates.length} icons`} value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
         <p className="faint" style={{ fontSize: 12, margin: 0 }}>
-          Drag icons onto the phone, or pick a slot and click an icon. Drag a placed icon to move it, or off the phone to remove it. The dock is shared by every page; recent apps shows the first four apps of the dock and home page.
+          Drag icons onto the phone, or pick a slot and click an icon. Drag a placed icon to move it, or off the phone to remove it. The dock is shared by every page.
         </p>
         <div className="hl-catalogue">
           {shown.map((c) => (

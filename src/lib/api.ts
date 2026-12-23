@@ -115,8 +115,8 @@ export const api = {
   terminalRun: (runId: string, command: string, workingDirectory: string, timeoutSeconds: number) =>
     call<TerminalResult>('terminal_run', { runId, command, workingDirectory, timeoutSeconds }),
   terminalCancel: (runId: string) => call<boolean>('terminal_cancel', { runId }),
-  /** Files made in the app (cropped wallpaper, generated icons): one undoable change, overwrites. */
-  filesWrite: (files: { path: string; data: number[] }[], label: string) => call<BulkResponse>('files_write', { files, label }),
+  /** Files made in the app (cropped wallpaper, generated icons): one undoable change, overwrites. `nine` adds stretch areas to a PNG; `remove` takes files out in the same step. */
+  filesWrite: (files: { path: string; data: number[]; nine?: NinePatchUpdate }[], label: string, remove: string[] = []) => call<BulkResponse>('files_write', { files, label, remove }),
   iconPackOpen: (path: string) => call<IconPackInfo>('icon_pack_open', { path }),
   iconPackClose: () => call<void>('icon_pack_close'),
   iconPackSamples: (path: string, packages: string[], style: IconPackStyle) =>

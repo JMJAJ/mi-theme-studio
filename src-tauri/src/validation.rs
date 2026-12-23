@@ -9,7 +9,7 @@ use crate::project::{decode_text, Project};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
@@ -27,7 +27,7 @@ pub struct Issue {
     pub message: String,
     pub path: Option<String>,
     /// Optional one-click fix the UI can offer (`pack-folder`, `create-description`,
-    /// `convert-format`).
+    /// `convert-format`, `dark-colors`).
     pub fix: Option<&'static str>,
 }
 
@@ -315,6 +315,9 @@ pub fn validate(project: &Project) -> ValidationReport {
         }
     }
 
+    // --- light and dark colours ---------------------------------------------
+    dark_colors(project, &mut issues);
+
     // --- import report ------------------------------------------------------
     if let Some(report) = &project.import_report {
         for skipped in &report.skipped {
@@ -343,6 +346,171 @@ pub fn validate(project: &Project) -> ValidationReport {
         checked_references,
         limitations: LIMITATIONS.to_vec(),
     }
+}
+
+const VALUES: &str = "theme_values.xml";
+const NIGHT_VALUES: &str = "nightmode/theme_values.xml";
+
+/// A part keeps its dark mode colours in `nightmode/theme_values.xml`. In dark
+/// mode the phone reads only that file and shows HyperOS's own look for the
+/// rest, so report colours that exist in one of the two files only.
+fn dark_colors(project: &Project, issues: &mut Vec<Issue>) {
+    let mut light_only = Vec::new();
+    let mut colors = 0usize;
+    for (path, blob) in &project.files {
+        if file_name(path) != VALUES || path.ends_with(NIGHT_VALUES) {
+            continue;
+        }
+        let names = color_names(&decode_text(&blob.data).0);
+        let night_path = format!("{}{NIGHT_VALUES}", &path[..path.len() - VALUES.len()]);
+        let night = project
+            .files
+            .get(&night_path)
+            .map(|b| color_names(&decode_text(&b.data).0))
+            // A dark file can hold nothing but sizes.
+            .filter(|night| !night.is_empty());
+        let missing: Vec<&str> = names
+            .iter()
+            .filter(|name| {
+                !light_name(name).is_some_and(|light| names.contains(&light))
+                    && !night.as_ref().is_some_and(|n| n.contains(&dark_name(name)))
+            })
+            .map(String::as_str)
+            .collect();
+        let Some(night) = night else {
+            if !missing.is_empty() {
+                colors += missing.len();
+                light_only.push(path);
+            }
+            continue;
+        };
+        if !missing.is_empty() {
+            issues.push(Issue {
+                fix: Some("dark-colors"),
+                ..issue(
+                    Severity::Warning,
+                    "dark-colors-missing",
+                    format!(
+                        "Dark mode covers only part of the colours. The phone shows HyperOS's own for {} without a dark value ({}).",
+                        count_colors(missing.len()),
+                        examples(&missing)
+                    ),
+                    Some(path),
+                )
+            });
+        }
+        let extra: Vec<&str> = night
+            .iter()
+            .filter(|name| !names.contains(*name) && !light_name(name).is_some_and(|light| names.contains(&light)))
+            .map(String::as_str)
+            .collect();
+        if !extra.is_empty() {
+            issues.push(issue(
+                Severity::Info,
+                "light-colors-missing",
+                format!("Dark mode only, with no light value: {} ({}).", count_colors(extra.len()), examples(&extra)),
+                Some(&night_path),
+            ));
+        }
+    }
+    // Most themes leave dark mode to HyperOS in some parts; one note covers them all.
+    if let Some(first) = light_only.first() {
+        issues.push(Issue {
+            fix: Some("dark-colors"),
+            ..issue(
+                Severity::Info,
+                "no-dark-colors",
+                format!(
+                    "Light mode only: {} in {}. In dark mode the phone shows HyperOS's own there.",
+                    count_colors(colors),
+                    if light_only.len() == 1 { "1 part".to_string() } else { format!("{} parts", light_only.len()) }
+                ),
+                (light_only.len() == 1).then_some(first.as_str()),
+            )
+        });
+    }
+}
+
+/// The name dark mode uses: the controls all apps share (`miuix_…`) switch from
+/// `…_light` to `…_dark`, other names stay as they are.
+fn dark_name(name: &str) -> String {
+    swap_miuix_word(name, "light", "dark").unwrap_or_else(|| name.to_string())
+}
+
+/// The `…_light` name that a shared control's `…_dark` name belongs to.
+fn light_name(name: &str) -> Option<String> {
+    swap_miuix_word(name, "dark", "light")
+}
+
+/// Names may carry the package they are set for (`miui:miuix_…`).
+fn swap_miuix_word(name: &str, from: &str, to: &str) -> Option<String> {
+    let bare = name.rsplit(':').next()?;
+    if !bare.starts_with("miuix_") {
+        return None;
+    }
+    let mut words: Vec<&str> = bare.split('_').collect();
+    let at = words.iter().position(|w| *w == from)?;
+    words[at] = to;
+    Some(format!("{}{}", &name[..name.len() - bare.len()], words.join("_")))
+}
+
+fn count_colors(n: usize) -> String {
+    format!("{n} colour{}", if n == 1 { "" } else { "s" })
+}
+
+/// The first names, in backticks so the problem list can jump to one.
+fn examples(names: &[&str]) -> String {
+    let shown: Vec<String> = names.iter().take(3).map(|n| format!("`{n}`")).collect();
+    let more = names.len().saturating_sub(3);
+    if more > 0 {
+        format!("{} and {more} more", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
+}
+
+/// Names of the `<color>` entries that hold a colour of their own (`#…`). A
+/// name set for another package (`package="miui"`) is a colour of its own.
+fn color_names(xml: &str) -> BTreeSet<String> {
+    let mut reader = Reader::from_str(xml);
+    let mut out = BTreeSet::new();
+    let mut current: Option<String> = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element)) => {
+                let tag = element.name();
+                let tag: &str = tag.as_ref();
+                current = None;
+                if tag == "color" {
+                    let mut name = None;
+                    let mut package = None;
+                    for attribute in element.attributes().flatten() {
+                        let key: &str = attribute.key.as_ref();
+                        #[allow(deprecated)]
+                        let value = attribute.unescape_value().ok().map(|v| v.into_owned());
+                        match key {
+                            "name" => name = value,
+                            "package" => package = value,
+                            _ => {}
+                        }
+                    }
+                    current = name.map(|n| match package {
+                        Some(p) => format!("{p}:{n}"),
+                        None => n,
+                    });
+                }
+            }
+            Ok(Event::Text(text)) => {
+                if text.xml10_content().trim().starts_with('#') {
+                    out.extend(current.take());
+                }
+            }
+            Ok(Event::End(_)) => current = None,
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
 }
 
 /// MAML image elements can use numbered or state variants (`bg_0.png`,
@@ -562,6 +730,67 @@ mod tests {
         assert_eq!(missing.len(), 1, "digit.png resolves through digit_0.png");
         let md = report_markdown(&project, &report);
         assert!(md.contains("# Package report: T"));
+    }
+
+    fn color_issues(parts: &[(&str, &[(&str, &str)])]) -> Vec<Issue> {
+        let archives: Vec<(&str, Vec<u8>)> = parts
+            .iter()
+            .map(|(part, files)| {
+                let entries: Vec<_> = files.iter().map(|(path, xml)| (*path, xml.as_bytes(), Deflated)).collect();
+                (*part, build_zip(&entries))
+            })
+            .collect();
+        let entries: Vec<_> = archives.iter().map(|(part, data)| (*part, data.as_slice(), Deflated)).collect();
+        let project = Project::from_bytes(&build_zip(&entries), "t.mtz", None, Limits::default()).unwrap();
+        let mut report = validate(&project);
+        report.issues.retain(|i| i.code.ends_with("colors") || i.code.ends_with("colors-missing"));
+        report.issues
+    }
+
+    #[test]
+    fn warns_when_dark_mode_covers_only_some_colours() {
+        let light = r##"<MIUI_Theme_Values>
+            <color name="both">#ff000000</color>
+            <color name="lost">#ff000000</color>
+            <color name="lost" package="miui">#ff000000</color>
+            <color name="miuix_card_light">#ffffffff</color>
+            <color name="miuix_card_dark">#ff242424</color>
+            <color name="miuix_blue_light_level1">#ff3482ff</color>
+            <color name="alias">@color/both</color>
+            <!-- <color name="comment">#ff000000</color> -->
+            <dimen name="size">3dp</dimen>
+        </MIUI_Theme_Values>"##;
+        let night = r##"<MIUI_Theme_Values><color name="both">#ffffffff</color><color name="late">#ffffffff</color>
+            <color name="miuix_card_light">#ff000000</color><color name="miuix_blue_dark_level1">#ff3482ff</color></MIUI_Theme_Values>"##;
+        let issues = color_issues(&[("com.android.settings", &[(VALUES, light), (NIGHT_VALUES, night)])]);
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert_eq!(issues[0].code, "dark-colors-missing");
+        assert_eq!(issues[0].severity, Severity::Warning);
+        assert_eq!(issues[0].fix, Some("dark-colors"));
+        assert_eq!(issues[0].path.as_deref(), Some("com.android.settings!/theme_values.xml"));
+        // The card's `…_dark` name is what counts, and only in the dark file.
+        assert!(issues[0].message.contains("3 colours without a dark value (`lost`, `miui:lost`, `miuix_card_light`)"), "{}", issues[0].message);
+        assert_eq!(issues[1].code, "light-colors-missing");
+        assert_eq!(issues[1].path.as_deref(), Some("com.android.settings!/nightmode/theme_values.xml"));
+        assert!(issues[1].message.ends_with("1 colour (`late`)."), "{}", issues[1].message);
+    }
+
+    #[test]
+    fn notes_parts_without_any_dark_colours_once() {
+        let light = r##"<MIUI_Theme_Values><color name="a">#ff000000</color><color name="b">#ff000000</color></MIUI_Theme_Values>"##;
+        let issues = color_issues(&[("com.android.settings", &[(VALUES, light)]), ("com.android.mms", &[(VALUES, light)])]);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!((issues[0].code, issues[0].severity), ("no-dark-colors", Severity::Info));
+        assert!(issues[0].message.contains("4 colours in 2 parts"));
+        assert_eq!(issues[0].path, None);
+
+        // A dark file with sizes only does not start a dark mode.
+        let sizes = r##"<MIUI_Theme_Values><dimen name="size">3dp</dimen></MIUI_Theme_Values>"##;
+        let issues = color_issues(&[("com.android.mms", &[(VALUES, light), (NIGHT_VALUES, sizes)])]);
+        assert_eq!(issues.iter().map(|i| i.code).collect::<Vec<_>>(), ["no-dark-colors"]);
+
+        // The same names in both files: nothing to report.
+        assert!(color_issues(&[("com.android.mms", &[(VALUES, light), (NIGHT_VALUES, light)])]).is_empty());
     }
 
     #[test]

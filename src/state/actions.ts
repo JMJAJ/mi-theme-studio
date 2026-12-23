@@ -5,8 +5,9 @@ import { listen } from '@tauri-apps/api/event';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { api, errorCode, errorMessage, newOpId, resourceUrl } from '../lib/api';
 import { fileName, joinPath, parentOf, partPaths, validateName } from '../lib/paths';
-import type { AdbLogEntry, CompositionRequest, ConflictPolicy, DownloadedTheme, IconPackStyle, MediaTarget, ExportProgress, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
+import type { AdbLogEntry, CompositionRequest, ConflictPolicy, DownloadedTheme, IconPackStyle, MediaTarget, ExportProgress, NinePatchUpdate, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
 import { formatBytes, plural } from '../lib/format';
+import { forgetPicks, saveColors } from './colors';
 import { useMirrorStream } from './mirrorStream';
 import {
   choiceDialog,
@@ -279,12 +280,13 @@ export async function ensureCanDiscard(action: string): Promise<boolean> {
   });
   if (choice === 'cancel') return false;
   if (choice === 'save') return (await save()) !== undefined;
-  setState({ drafts: {} });
+  setState({ drafts: {}, colorEdits: {} });
   return true;
 }
 
 function resetWorkspace(snapshot: ProjectSnapshot) {
-  setState({ tabs: [], activeTab: null, drafts: {}, selection: [], selectionAnchor: null, expanded: new Set(), validation: null });
+  setState({ tabs: [], activeTab: null, drafts: {}, colorEdits: {}, selection: [], selectionAnchor: null, expanded: new Set(), validation: null });
+  forgetPicks();
   applySnapshot(snapshot);
   openSingleton('dashboard');
 }
@@ -342,7 +344,8 @@ export async function openPackage(path?: string) {
 export async function closeProject() {
   if (!(await ensureCanDiscard('close this package'))) return;
   await guard('Close package', () => api.projectClose());
-  setState({ tabs: [], activeTab: null, drafts: {}, selection: [], validation: null, lastAutosave: null });
+  setState({ tabs: [], activeTab: null, drafts: {}, colorEdits: {}, selection: [], validation: null, lastAutosave: null });
+  forgetPicks();
   applySnapshot(null);
 }
 
@@ -359,12 +362,17 @@ export async function removeRecent(path: string) {
 // ---------------------------------------------------------------------------
 // save / export
 
-/** Apply all text drafts. Returns false if the user cancelled. */
+/** Apply all text drafts and unsaved colours. Returns false if the user cancelled. */
 export async function applyAllDrafts(): Promise<boolean> {
   for (const path of Object.keys(getState().drafts)) {
     if (!(await applyDraft(path))) return false;
   }
-  return true;
+  return saveColorEdits();
+}
+
+/** Write the changed colours into the theme, `quiet` without a message. */
+export async function saveColorEdits(quiet = false): Promise<boolean> {
+  return (await guard('Save colours', () => saveColors(quiet))) ?? false;
 }
 
 function recordBuild(result: SaveResult) {
@@ -853,10 +861,20 @@ function afterChange(undoSteps: number) {
   ];
 }
 
-/** Save files made inside the app (cropped wallpaper, generated icons) into the theme as one undoable change. */
-export async function writeGenerated(files: { path: string; bytes: Uint8Array }[], label: string, done?: string) {
-  if (!getState().project || !files.length) return false;
-  const response = await guard(label, () => api.filesWrite(files.map((f) => ({ path: f.path, data: Array.from(f.bytes) })), label), `${label}…`);
+export interface GeneratedFile {
+  path: string;
+  bytes: Uint8Array;
+  /** Stretch areas of a `.9.png`. */
+  nine?: NinePatchUpdate;
+}
+
+/**
+ * Save files made inside the app (cropped wallpaper, generated icons) into the
+ * theme as one undoable change, `remove` with it.
+ */
+export async function writeGenerated(files: GeneratedFile[], label: string, done?: string, remove: string[] = []) {
+  if (!getState().project || !(files.length + remove.length)) return false;
+  const response = await guard(label, () => api.filesWrite(files.map((f) => ({ path: f.path, data: Array.from(f.bytes), nine: f.nine })), label, remove), `${label}…`);
   if (!response) return false;
   applySnapshot(response.snapshot);
   if (done) toast('success', done, undefined, afterChange(1));
@@ -1004,24 +1022,25 @@ export async function setWallpaperFromFile(source: string, where: 'home' | 'lock
   const slots: { name: string; existing?: string }[] = [];
   if (where !== 'lock') slots.push({ name: 'default_wallpaper', existing: walls.find((f) => /^default_wallpaper\./i.test(fileName(f.path)))?.path });
   if (where !== 'home') slots.push({ name: 'default_lock_wallpaper', existing: walls.find((f) => /^default_lock_wallpaper\./i.test(fileName(f.path)))?.path });
-  for (const slot of slots) {
-    if (slot.existing && slot.existing.toLowerCase().endsWith(`.${ext}`)) {
-      const snapshot = await guard('Set wallpaper', () => api.fileReplace(slot.existing!, source));
-      if (!snapshot) return false;
-      applySnapshot(snapshot);
-    } else {
-      if (slot.existing) {
-        const snapshot = await guard('Set wallpaper', () => api.filesDelete([slot.existing!]));
-        if (!snapshot) return false;
-        applySnapshot(snapshot);
-      }
-      const response = await guard('Set wallpaper', () => api.filesImport([source], 'wallpaper', 'overwrite', [`${slot.name}.${ext}`]));
-      if (!response) return false;
-      applySnapshot(response.snapshot);
-    }
+  const same = (path?: string) => !!path && path.toLowerCase().endsWith(`.${ext}`);
+  const done = `Wallpaper set for ${where === 'both' ? 'home and lock screen' : where === 'home' ? 'the home screen' : 'the lock screen'}`;
+  if (slots.every((slot) => !slot.existing || same(slot.existing))) {
+    const response = await guard('Set wallpaper', () => api.filesImport(slots.map(() => source), 'wallpaper', 'overwrite', slots.map((slot) => (slot.existing ? fileName(slot.existing) : `${slot.name}.${ext}`))));
+    if (!response) return false;
+    applySnapshot(response.snapshot);
+    toast('success', done, undefined, afterChange(1));
+    return true;
   }
-  toast('success', `Wallpaper set for ${where === 'both' ? 'home and lock screen' : where === 'home' ? 'the home screen' : 'the lock screen'}`);
-  return true;
+  // One of another type makes way in the same step.
+  const picture = await guard('Set wallpaper', () => api.localImageRead(source));
+  if (!picture) return false;
+  const bytes = new Uint8Array(picture.data);
+  return writeGenerated(
+    slots.map((slot) => ({ path: same(slot.existing) ? slot.existing! : `wallpaper/${slot.name}.${ext}`, bytes })),
+    'Set wallpaper',
+    done,
+    slots.flatMap((slot) => (slot.existing && !same(slot.existing) ? [slot.existing] : [])),
+  );
 }
 
 export async function closeReference() {

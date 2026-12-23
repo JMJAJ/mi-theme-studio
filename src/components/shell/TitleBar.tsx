@@ -7,7 +7,7 @@ import { Bot, ArrowDownCircle, Clock3, Download, FilePen, Loader2, XCircle, Menu
 import { installUpdate, useUpdater } from '../../state/updater';
 import { MenuPopup, type MenuAction, type MenuItem } from '../common/Menu';
 import { commandById, isEnabled, runCommand } from '../../state/commands';
-import { setState, updateLayout, useStore } from '../../state/store';
+import { hasPendingEdits, setState, updateLayout, useStore } from '../../state/store';
 import { goTo, openPackage } from '../../state/actions';
 import { useDeviceSummary } from './deviceSummary';
 
@@ -71,7 +71,7 @@ function UpdateButton() {
 
 export function TitleBar() {
   const project = useStore((s) => s.project);
-  const hasDrafts = useStore((s) => Object.keys(s.drafts).length > 0);
+  const hasDrafts = useStore(hasPendingEdits);
   const busy = useStore((s) => s.busy);
   const phoneOpen = useStore((s) => s.layout.phone);
   const assistantOpen = useStore((s) => s.layout.assistant || s.section === 'assistant');

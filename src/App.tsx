@@ -20,13 +20,16 @@ import { Dock } from './components/dock/Dock';
 import { DialogHost, Toasts } from './components/dialogs/Dialogs';
 import { SwapHost, openSwap } from './components/views/SwapPart';
 import { ThemeMixerHost } from './components/views/ThemeMixer';
+import { IconMakerHost } from './components/views/IconMaker';
+import { BackdropHost } from './components/views/Backdrop';
+import { PreviewHost } from './components/views/PreviewGenerator';
 import { WallpaperCropHost, openWallpaperCrop } from './components/views/WallpaperCrop';
 import { SoundTrimHost } from './components/views/SoundTrim';
 import { CommandPalette } from './components/dialogs/CommandPalette';
 import { ContextMenuHost } from './components/common/Menu';
 import { Splitter } from './components/common/Splitter';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { getState, hasUnsavedWork, updateLayout, useStore, choiceDialog, log, toast } from './state/store';
+import { getState, hasPendingEdits, hasUnsavedWork, updateLayout, useStore, choiceDialog, log, toast } from './state/store';
 import { COMMANDS, isEnabled, targetFolder } from './state/commands';
 import { matches, isTextTarget } from './lib/shortcuts';
 import { api, type DesignerStatus, type DesignerUploadProgress } from './lib/api';
@@ -35,6 +38,8 @@ import * as A from './state/actions';
 import { installZoom } from './state/zoom';
 import { startUpdateChecks } from './state/updater';
 import { useDeviceSummary } from './components/shell/deviceSummary';
+import { lockDrop } from './components/views/MamlPreview';
+import { dropOnPhone } from './components/views/SurfaceEditor';
 
 const PACKAGE_RE = /\.(mtz|zip)$/i;
 
@@ -61,14 +66,17 @@ function useInterfaceZoom() {
   useEffect(() => installZoom(), []);
 }
 
+const onPhone = (el: HTMLElement) => !!(el.dataset.pic || el.dataset.spot || el.dataset.dropLock);
+
 function useFileDrop() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let disposed = false;
     let highlighted: HTMLElement | null = null;
     const targetAt = (x: number, y: number) => {
       const ratio = window.devicePixelRatio || 1;
       const el = document.elementFromPoint(x / ratio, y / ratio) as HTMLElement | null;
-      return el?.closest<HTMLElement>('[data-drop-part], [data-drop-folder]') ?? null;
+      return el?.closest<HTMLElement>('[data-pic], [data-spot], [data-drop-lock], [data-drop-part], [data-drop-folder]') ?? null;
     };
     const clear = () => {
       highlighted?.classList.remove('is-drop');
@@ -81,7 +89,7 @@ function useFileDrop() {
           const target = targetAt(payload.position.x, payload.position.y);
           if (target !== highlighted) {
             clear();
-            if (target && (target.classList.contains('tree-row') || target.dataset.dropPart)) {
+            if (target && (target.classList.contains('tree-row') || target.dataset.dropPart || onPhone(target))) {
               target.classList.add('is-drop');
               highlighted = target;
             }
@@ -104,6 +112,13 @@ function useFileDrop() {
           return;
         }
         const target = targetAt(payload.position.x, payload.position.y);
+        // Pictures on the phone: they go to what they were dropped on.
+        if (target && onPhone(target) && paths.every((p) => /\.(png|jpe?g|webp)$/i.test(p))) {
+          const ratio = window.devicePixelRatio || 1;
+          if (target.dataset.dropLock) lockDrop.take?.(paths, payload.position.x / ratio, payload.position.y / ratio);
+          else await dropOnPhone(paths, target);
+          return;
+        }
         const part = target?.dataset.dropPart;
         if (part) {
           const project = state.project;
@@ -180,10 +195,15 @@ function useFileDrop() {
         await A.importFiles(paths, folder);
       })
       .then((fn) => {
-        unlisten = fn;
+        // Gone again before it was ready: a second listener would do everything twice.
+        if (disposed) fn();
+        else unlisten = fn;
       })
       .catch(() => undefined);
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 }
 
@@ -225,6 +245,7 @@ function useOpenedPackages() {
 function useCloseGuard() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let disposed = false;
     const win = getCurrentWindow();
     win
       .onCloseRequested(async (event) => {
@@ -236,10 +257,15 @@ function useCloseGuard() {
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        // Gone again before it was ready: a second listener would do everything twice.
+        if (disposed) fn();
+        else unlisten = fn;
       })
       .catch(() => undefined);
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 }
 
@@ -259,7 +285,7 @@ function useBackgroundTasks() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const title = useStore((s) => (s.project ? `${s.project.dirty || Object.keys(s.drafts).length ? '● ' : ''}${s.project.title} — Mi Theme Studio` : 'Mi Theme Studio'));
+  const title = useStore((s) => (s.project ? `${s.project.dirty || hasPendingEdits(s) ? '● ' : ''}${s.project.title} — Mi Theme Studio` : 'Mi Theme Studio'));
   useEffect(() => {
     document.title = title;
     void getCurrentWindow()
@@ -396,7 +422,10 @@ export function App() {
       <ErrorBoundary name="Dialog">
         <DialogHost />
         <SwapHost />
+        <PreviewHost />
         <ThemeMixerHost />
+        <IconMakerHost />
+        <BackdropHost />
         <WallpaperCropHost />
         <SoundTrimHost />
       </ErrorBoundary>

@@ -486,6 +486,36 @@ fn add_files_conflict_policies() {
 }
 
 #[test]
+fn write_generated_is_one_step() {
+    const PLUGIN: &str = "miui.systemui.plugin";
+    let mut project = open();
+    let before: Vec<String> = project.files.keys().cloned().collect();
+    let gone = "wallpaper/default_wallpaper.jpg".to_string();
+    assert!(before.contains(&gone) && !project.is_container(PLUGIN));
+    let items = vec![
+        (format!("{PLUGIN}!/theme_values.xml"), b"a".to_vec()),
+        (format!("{PLUGIN}!/nightmode/theme_values.xml"), b"b".to_vec()),
+    ];
+    let result = project.write_generated(items, &[gone.clone(), "not/there.png".into()], "Style").unwrap();
+    assert_eq!(result.written.len(), 2);
+    assert!(project.is_container(PLUGIN));
+    assert!(!project.files.contains_key(&gone));
+    // Writing over a file and removing it at once keeps the new one.
+    let path = format!("{PLUGIN}!/theme_values.xml");
+    let again = project.write_generated(vec![(path.clone(), b"c".to_vec())], std::slice::from_ref(&path), "Again").unwrap();
+    assert_eq!(again.overwritten, vec![path.clone()]);
+    assert_eq!(project.files[&path].data, b"c");
+    project.undo().unwrap();
+    assert_eq!(project.undo().unwrap(), "Style");
+    assert!(!project.is_container(PLUGIN));
+    assert_eq!(project.files.keys().cloned().collect::<Vec<_>>(), before);
+    // A file in the archive's place is a conflict, and nothing changes.
+    project.put_file(PLUGIN, b"x".to_vec(), "file").unwrap();
+    assert!(project.write_generated(vec![(path, b"d".to_vec())], &[gone.clone()], "No").is_err());
+    assert!(project.files.contains_key(&gone));
+}
+
+#[test]
 fn pack_folder_into_component() {
     let mut project = Project::new_empty("T");
     project

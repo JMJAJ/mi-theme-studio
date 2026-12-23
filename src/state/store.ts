@@ -167,6 +167,8 @@ export interface StoreState {
   project: ProjectSnapshot | null;
   fileIndex: Map<string, FileInfo>;
   reference: ProjectSnapshot | null;
+  /** Themes added to the Theme Mixer, by slot, in the order they were added. */
+  mixerSources: Record<string, ProjectSnapshot>;
   refIndex: Map<string, FileInfo>;
   tabs: Tab[];
   activeTab: string | null;
@@ -216,6 +218,7 @@ export const useStore = create<StoreState>(() => ({
   project: null,
   fileIndex: new Map(),
   reference: null,
+  mixerSources: {},
   refIndex: new Map(),
   tabs: [],
   activeTab: null,
@@ -319,4 +322,9 @@ export function pathExists(snapshot: ProjectSnapshot | null, index: Map<string, 
 
 export function hasUnsavedWork(state: StoreState = getState()): boolean {
   return !!state.project?.dirty || Object.keys(state.drafts).length > 0;
+}
+
+/** The package a slot names, or null when nothing is open there. */
+export function slotSnapshot(s: Pick<StoreState, 'project' | 'reference' | 'mixerSources'>, slot: Slot): ProjectSnapshot | null {
+  return slot === 'main' ? s.project : slot === 'ref' ? s.reference : (s.mixerSources[slot] ?? null);
 }

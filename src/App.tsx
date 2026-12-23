@@ -19,6 +19,7 @@ import { Inspector } from './components/inspector/Inspector';
 import { Dock } from './components/dock/Dock';
 import { DialogHost, Toasts } from './components/dialogs/Dialogs';
 import { SwapHost, openSwap } from './components/views/SwapPart';
+import { ThemeMixerHost } from './components/views/ThemeMixer';
 import { WallpaperCropHost, openWallpaperCrop } from './components/views/WallpaperCrop';
 import { SoundTrimHost } from './components/views/SoundTrim';
 import { CommandPalette } from './components/dialogs/CommandPalette';
@@ -395,6 +396,7 @@ export function App() {
       <ErrorBoundary name="Dialog">
         <DialogHost />
         <SwapHost />
+        <ThemeMixerHost />
         <WallpaperCropHost />
         <SoundTrimHost />
       </ErrorBoundary>

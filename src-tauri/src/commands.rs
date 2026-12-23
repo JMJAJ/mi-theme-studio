@@ -12,10 +12,11 @@ use crate::package::metadata::{self, FieldUpdate, MetadataView, DESCRIPTION_PATH
 use crate::package::ninepatch::{self, NinePatch, NinePatchUpdate};
 use crate::package::paths;
 use crate::project::history::History;
+use crate::project::compose::{self, CompositionRequest};
 use crate::project::snapshot::{snapshot, ProjectSnapshot};
 use crate::project::search::{self, ReplaceResult, ReplaceTarget, SearchOptions, SearchResult};
-use crate::project::{decode_text, BulkResult, ConvertResult, ConflictPolicy, CopyPlanItem, ExportData, ExportEntry, Project};
-use crate::state::{lock, AppState, Screenshot, ScreenshotInfo, MAX_ADB_LOG, MAX_SCREENSHOTS};
+use crate::project::{decode_text, BulkResult, ConvertResult, ConflictPolicy, CopyPlanItem, Credit, ExportData, ExportEntry, Project};
+use crate::state::{lock, with_slot, AppState, Screenshot, ScreenshotInfo, MAX_ADB_LOG, MAX_SCREENSHOTS};
 use crate::storage::{self, RecoveryInfo, Settings};
 use crate::validation::{self, ValidationReport};
 use serde::{Deserialize, Serialize};
@@ -258,16 +259,14 @@ pub struct TextFile {
 #[tauri::command]
 pub async fn file_text(app: AppHandle, slot: Option<String>, path: String) -> AppResult<TextFile> {
     blocking(app, move |state, _| {
-        let guard = if slot.as_deref() == Some("ref") {
-            lock(&state.reference)
-        } else {
-            lock(&state.main)
-        };
-        let project = guard.as_ref().ok_or_else(AppError::no_project)?;
-        let blob = project
-            .files
-            .get(&path)
-            .ok_or_else(|| AppError::not_found(format!("`{path}` is not in the package.")))?;
+        let blob = with_slot(state, slot.as_deref().unwrap_or("main"), |project| {
+            project
+                .ok_or_else(AppError::no_project)?
+                .files
+                .get(&path)
+                .cloned()
+                .ok_or_else(|| AppError::not_found(format!("`{path}` is not in the package.")))
+        })?;
         if blob.data.len() > MAX_TEXT_BYTES {
             return Err(AppError::new(
                 "limit",
@@ -357,7 +356,7 @@ pub async fn files_import(
             } else {
                 format!("Add {} files", items.len())
             };
-            let result = project.add_files(items, policy, &label)?;
+            let result = project.bring_in(items, policy, &label, None)?;
             Ok(BulkResponse {
                 snapshot: snapshot(project, "main"),
                 result,
@@ -624,12 +623,7 @@ pub async fn file_replace(
     blocking(app, move |state, _| {
         let data = read_limited(Path::new(&source), MAX_ASSET_BYTES, "The replacement file")?;
         with_main(state, |project| {
-            if !project.files.contains_key(&path) {
-                return Err(AppError::not_found(format!(
-                    "`{path}` is not in the package."
-                )));
-            }
-            project.put_file(&path, data, &format!("Replace {}", paths::file_name(&path)))?;
+            project.replace_file(&path, data, &format!("Replace {}", paths::file_name(&path)))?;
             Ok(snapshot(project, "main"))
         })
     })
@@ -1058,14 +1052,15 @@ fn build_package_with_ui_version(state: &AppState, app: Option<&AppHandle>, forc
         }
     };
     emit("collect", 0, 1);
-    let (mut entries, top, name, source_path) = with_main(state, |project| {
+    let (source, top, name, source_path) = with_main(state, |project| {
         Ok((
-            project.export_entries()?,
+            project.export_source(),
             project.history.top(),
             project.name.clone(),
             project.source_path.clone(),
         ))
     })?;
+    let mut entries = source.export_entries()?;
     if let Some(ui_version) = force_ui_version {
         force_ui_version_in_entries(&mut entries, ui_version)?;
     }
@@ -1287,6 +1282,33 @@ pub async fn reference_close(app: AppHandle) -> AppResult<()> {
     .await
 }
 
+/// Open an additional read-only package for the Theme Mixer. These sources
+/// are independent from the legacy single reference explorer slot.
+#[tauri::command]
+pub async fn reference_source_open(app: AppHandle, id: String, path: String) -> AppResult<ProjectSnapshot> {
+    blocking(app, move |state, _| {
+        if id.trim().is_empty() {
+            return Err(AppError::invalid("A composition source needs an id."));
+        }
+        let path = PathBuf::from(path);
+        let data = read_limited(&path, MAX_PACKAGE_BYTES, "The composition source package")?;
+        let project = Project::from_bytes(&data, &file_name_of(&path), Some(path), Limits::default())?;
+        let snap = snapshot(&project, "ref");
+        lock(&state.composition_sources).insert(id, project);
+        Ok(snap)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reference_source_close(app: AppHandle, id: String) -> AppResult<()> {
+    blocking(app, move |state, _| {
+        lock(&state.composition_sources).remove(&id);
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn reference_plan(
     app: AppHandle,
@@ -1330,6 +1352,40 @@ pub async fn reference_copy(
             Ok(BulkResponse {
                 snapshot: snapshot(project, "main"),
                 result,
+            })
+        })
+    })
+    .await
+}
+
+/// Mix files from the open source packages into the theme as one undoable change.
+#[tauri::command]
+pub async fn reference_compose(app: AppHandle, request: CompositionRequest) -> AppResult<BulkResponse> {
+    blocking(app, move |state, _| {
+        let reference = lock(&state.reference);
+        let open = lock(&state.composition_sources);
+        let sources: Vec<(String, &Project)> = request
+            .sources
+            .iter()
+            .filter_map(|selected| {
+                let source = if selected.id == "ref" { reference.as_ref() } else { open.get(&selected.id) };
+                Some((selected.id.clone(), source?))
+            })
+            .collect();
+        with_main(state, |project| {
+            let mixed = compose::apply(project, &sources, &request)?;
+            for (id, source) in &sources {
+                let Some(taken) = mixed.taken.get(id) else { continue };
+                let origin = crate::provenance::Source {
+                    title: source.title(),
+                    author: declared_author(source),
+                    origin: source.name.clone(),
+                };
+                remember_origin(state, project, origin, taken);
+            }
+            Ok(BulkResponse {
+                snapshot: snapshot(project, "main"),
+                result: mixed.result,
             })
         })
     })
@@ -2410,7 +2466,11 @@ pub async fn store_apply_media(app: AppHandle, module_id: String, target: MediaT
                 &ext,
                 data,
                 &format!("Use “{}” from the theme store", record.name),
-                Some((record.name.clone(), record.designer.clone().unwrap_or_default(), format!("Theme store · {}", record.module_id))),
+                Some(Credit {
+                    title: record.name.clone(),
+                    author: record.designer.clone().unwrap_or_default(),
+                    file: format!("Theme store · {}", record.module_id),
+                }),
             )?;
             let origin = crate::provenance::Source {
                 title: record.name.clone(),
@@ -2735,12 +2795,13 @@ pub async fn icon_pack_import(
         }
         let items = icons.into_iter().map(|(name, png)| (paths::join(&folder, &format!("{name}.png")), png)).collect();
         with_main(state, |project| {
-            let result = project.add_files(items, ConflictPolicy::Overwrite, &format!("Import icons from {}", pack.name))?;
             let origin = crate::provenance::Source {
                 title: pack.name.clone(),
                 author: String::new(),
                 origin: format!("Icon pack · {}", if pack.package.is_empty() { &pack.name } else { &pack.package }),
             };
+            let credit = Credit { title: origin.title.clone(), author: String::new(), file: origin.origin.clone() };
+            let result = project.bring_in(items, ConflictPolicy::Overwrite, &format!("Import icons from {}", pack.name), Some(credit))?;
             remember_origin(state, project, origin, &result.written);
             Ok(IconPackImport { snapshot: snapshot(project, "main"), result, failed })
         })

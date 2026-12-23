@@ -54,6 +54,7 @@ Everything runs locally. Packages are edited in memory, saves are atomic and bac
 - **Icon pack import**: turn an Android icon pack (`.apk`) into theme icons without installing it. Take only the icons for the apps on your phone or the whole pack, and optionally recolour line icons or put them on a background. The pack is recorded as the source in the proof of copyright.
 - `description.xml` form editor that preserves comments, field order and unknown fields.
 - Undo and redo for every change, with a clickable history and a recovery copy of unsaved work.
+- **Theme Mixer**: see the lock screens and icons of several themes side by side, click the ones you want, swap any single app's icon, and check the outcome on a phone before applying it as one undoable, attributed change.
 
 ### Files
 

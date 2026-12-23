@@ -4,8 +4,8 @@ import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialo
 import { listen } from '@tauri-apps/api/event';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { api, errorCode, errorMessage, newOpId, resourceUrl } from '../lib/api';
-import { fileName, joinPath, parentOf, splitNested, validateName } from '../lib/paths';
-import type { AdbLogEntry, ConflictPolicy, DownloadedTheme, IconPackStyle, MediaTarget, ExportProgress, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
+import { fileName, joinPath, parentOf, partPaths, validateName } from '../lib/paths';
+import type { AdbLogEntry, CompositionRequest, ConflictPolicy, DownloadedTheme, IconPackStyle, MediaTarget, ExportProgress, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
 import { formatBytes, plural } from '../lib/format';
 import { useMirrorStream } from './mirrorStream';
 import {
@@ -811,6 +811,24 @@ export async function openReference(reveal = true) {
   return snapshot ?? null;
 }
 
+/** Open a package into the Theme Mixer without replacing the explorer reference. */
+export async function openCompositionSource() {
+  const picked = await openDialog({ title: 'Add theme mixer source', multiple: false, directory: false, filters: PACKAGE_FILTERS });
+  if (!picked || Array.isArray(picked)) return null;
+  const id: Slot = `mixer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const snapshot = await guard('Add mixer source', () => api.referenceSourceOpen(id, picked), 'Opening mixer source…');
+  if (!snapshot) return null;
+  setState({ mixerSources: { ...getState().mixerSources, [id]: snapshot } });
+  return id;
+}
+
+/** Drop themes from the Theme Mixer (all of them by default). */
+export async function closeCompositionSources(ids = Object.keys(getState().mixerSources)) {
+  if (!ids.length) return;
+  setState({ mixerSources: Object.fromEntries(Object.entries(getState().mixerSources).filter(([id]) => !ids.includes(id))) });
+  await Promise.all(ids.map((id) => api.referenceSourceClose(id).catch(() => undefined)));
+}
+
 /** Open a theme cached by Theme Manager on the phone as the read-only reference package. */
 export async function openPhoneThemeAsReference(serial: string, localId: string, title: string) {
   const snapshot = await guard('Open reference', () => api.adbCachedThemeReference(serial, localId), `Copying ${title} from the phone…`);
@@ -932,21 +950,10 @@ export async function ensureContainer(name: string) {
   return true;
 }
 
-/** Top-level paths (nested packages and loose files) that make up one part of a theme. */
-export function partPaths(snapshot: ProjectSnapshot, component: string) {
-  const paths = new Set(snapshot.containers.filter((c) => c.component === component).map((c) => c.name));
-  for (const f of snapshot.files) {
-    if (f.component !== component) continue;
-    const [outer, inner] = splitNested(f.path);
-    if (inner === null || !paths.has(outer)) paths.add(inner === null ? f.path : outer);
-  }
-  return [...paths];
-}
-
 /**
  * Replace parts of the open theme (icons, lock screen, fonts…) with the same
  * parts of the reference package. With `clean`, each part's current files are
- * removed first so nothing from the old version lingers. Both steps undo.
+ * removed first so nothing from the old version lingers. One undo step.
  */
 export async function swapParts(parts: { id: string; label: string }[], clean: boolean) {
   const { project, reference } = getState();
@@ -959,21 +966,32 @@ export async function swapParts(parts: { id: string; label: string }[], clean: b
   }
   const source = usable.flatMap((p) => partPaths(reference, p.id));
   const current = clean ? usable.flatMap((p) => partPaths(project, p.id)) : [];
-  if (current.length) {
-    const snapshot = await guard('Swap', () => api.filesDelete(current), 'Removing the current files…');
-    if (!snapshot) return false;
-    const gone = new Set(project.files.filter((f) => current.some((p) => f.path === p || f.path.startsWith(`${p}/`) || f.path.startsWith(`${p}!/`))).map((f) => f.path));
-    setState((s) => {
-      const drafts = { ...s.drafts };
-      for (const path of gone) delete drafts[path];
-      return { drafts };
-    });
-    applySnapshot(snapshot);
-  }
-  const response = await guard('Swap', () => api.referenceCopy(source, null, 'overwrite'), `Copying ${names.toLowerCase()}…`);
+  const response = await guard(
+    'Swap',
+    () => api.referenceCompose({ sources: [{ id: 'ref', selection: source }], remove: current, policy: 'overwrite' }),
+    `Copying ${names.toLowerCase()}…`,
+  );
+  if (!response) return false;
+  const gone = new Set(project.files.filter((f) => current.some((p) => f.path === p || f.path.startsWith(`${p}/`) || f.path.startsWith(`${p}!/`))).map((f) => f.path));
+  setState((s) => ({ drafts: Object.fromEntries(Object.entries(s.drafts).filter(([path]) => !gone.has(path))) }));
+  applySnapshot(response.snapshot);
+  toast('success', `${names} now from “${reference.title}” (${plural(response.result.written.length, 'file')})`, undefined, afterChange(1));
+  return true;
+}
+
+/** Mix files from other themes into this one as one undoable change. */
+export async function mixThemes(request: CompositionRequest) {
+  if (!getState().project) return false;
+  const response = await guard('Mix themes', () => api.referenceCompose(request), 'Mixing themes…');
   if (!response) return false;
   applySnapshot(response.snapshot);
-  toast('success', `${names} now from “${reference.title}” (${plural(response.result.written.length, 'file')})`, undefined, afterChange(current.length ? 2 : 1));
+  const { written, skipped, overwritten } = response.result;
+  toast(
+    skipped.length ? 'warning' : 'success',
+    written.length ? `Mixed in ${plural(written.length, 'file')}${overwritten.length ? ` (${overwritten.length} replaced)` : ''}${skipped.length ? `, ${skipped.length} skipped` : ''}` : 'Icons left out',
+    undefined,
+    afterChange(1),
+  );
   return true;
 }
 

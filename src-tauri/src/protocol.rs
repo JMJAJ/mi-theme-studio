@@ -1,12 +1,12 @@
 //! `themeres:` URI scheme serving package files and device screenshots to
 //! `<img>` elements without sending bytes through IPC.
 //!
-//! URLs: `themeres://localhost/{main|ref}/{percent-encoded path}?v={rev}`
+//! URLs: `themeres://localhost/{main|ref|mixer-…}/{percent-encoded path}?v={rev}`
 //! and `themeres://localhost/shot/{id}` (on Windows the webview uses
 //! `http://themeres.localhost/...`).
 
 use crate::project::classify::kind_of;
-use crate::state::{lock, AppState};
+use crate::state::{lock, with_slot, AppState};
 use percent_encoding::percent_decode_str;
 use std::sync::Arc;
 use tauri::http::{header, Request, Response, StatusCode};
@@ -72,19 +72,10 @@ pub fn handle<R: Runtime>(
         )
     };
     match slot {
-        "main" | "ref" => {
-            let guard = if slot == "main" {
-                lock(&state.main)
-            } else {
-                lock(&state.reference)
-            };
-            let Some(project) = guard.as_ref() else {
+        _ if slot == "main" || slot == "ref" || slot.starts_with("mixer-") => {
+            let Some(blob) = with_slot(&state, slot, |project| project?.files.get(&decoded).cloned()) else {
                 return not_found();
             };
-            let Some(blob) = project.files.get(&decoded).cloned() else {
-                return not_found();
-            };
-            drop(guard);
             let probe = blob.probe();
             let content_type = mime(probe.format, kind_of(&decoded, probe));
             respond(StatusCode::OK, content_type, blob.data.clone(), true)

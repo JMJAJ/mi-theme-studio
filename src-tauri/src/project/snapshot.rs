@@ -144,7 +144,7 @@ pub fn snapshot(project: &Project, slot: &'static str) -> ProjectSnapshot {
         total_bytes: total,
         history: project.history.items(),
         import_report: project.import_report.clone(),
-        attributions: project.attributions.clone(),
+        attributions: project.attributions(),
         components: COMPONENTS,
     }
 }

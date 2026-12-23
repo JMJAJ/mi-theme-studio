@@ -3,7 +3,7 @@
 // view with the part's assets next to the details panel.
 import { TryOnButton } from '../common/TryOnButton';
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Download, FolderTree, Images, PackageCheck, Palette, Pencil, Plus, Repeat } from 'lucide-react';
+import { ArrowLeft, Blend, Download, FolderTree, Images, PackageCheck, Palette, Pencil, Plus, Repeat } from 'lucide-react';
 import { api, resourceUrl } from '../../lib/api';
 import { formatBytes, plural } from '../../lib/format';
 import type { ComponentDef, FileInfo, MetadataView } from '../../lib/types';
@@ -17,6 +17,7 @@ import { Inspector } from '../inspector/Inspector';
 import { findWallpaper } from './PreviewView';
 import { PART_COPY, PART_ORDER, PartThumb } from './PartArt';
 import { openSwap } from './SwapPart';
+import { openThemeMixer } from './ThemeMixer';
 import { ColorsView } from './ColorsView';
 import { PreviewGenerator } from './PreviewGenerator';
 
@@ -124,6 +125,9 @@ function Overview() {
           <h2>Parts</h2>
           <span className="muted">What this theme changes on the phone · drop files or a .mtz on a part to change it</span>
           <div className="actions">
+            <button className="btn btn-sm" onClick={() => openThemeMixer()}>
+              <Blend /> Mix lock screen + icons…
+            </button>
             <button className="btn btn-sm" onClick={() => openSwap({ part: present[0]?.id ?? 'icons' })}>
               <Repeat /> Swap a part…
             </button>

@@ -50,6 +50,9 @@ impl Screenshot {
 pub struct AppState {
     pub main: Mutex<Option<Project>>,
     pub reference: Mutex<Option<Project>>,
+    /// Additional read-only packages held by the Theme Mixer. The legacy
+    /// `reference` slot remains separate for the file explorer reference view.
+    pub composition_sources: Mutex<HashMap<String, Project>>,
     pub screenshots: Mutex<Vec<Screenshot>>,
     pub operations: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub settings: Mutex<Settings>,
@@ -69,6 +72,7 @@ impl AppState {
         Self {
             main: Mutex::new(None),
             reference: Mutex::new(None),
+            composition_sources: Mutex::new(HashMap::new()),
             screenshots: Mutex::new(Vec::new()),
             operations: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
@@ -79,6 +83,16 @@ impl AppState {
             stream: Mutex::new(None),
             resource_dir: None,
         }
+    }
+}
+
+/// Runs `f` on the package a UI slot names: `main`, `ref`, or the id of a
+/// Theme Mixer source. `None` when nothing is open there.
+pub fn with_slot<T>(state: &AppState, slot: &str, f: impl FnOnce(Option<&Project>) -> T) -> T {
+    match slot {
+        "main" => f(lock(&state.main).as_ref()),
+        "ref" => f(lock(&state.reference).as_ref()),
+        id => f(lock(&state.composition_sources).get(id)),
     }
 }
 

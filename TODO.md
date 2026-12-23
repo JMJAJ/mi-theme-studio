@@ -37,6 +37,8 @@
 
 ## Editor and package quality
 
+- [x] Theme Mixer vertical slice: compose lock-screen and icon parts from the open reference package as one undoable, attributed change.
+- [x] Theme Mixer: multiple simultaneous sources, picked visually, with single icons and lock-screen files included or left out.
 - [ ] MAML runtime preview for lock screens, clocks and widgets.
 - [x] Nine-patch editor: stretch/padding overlay, ruler editing, stretched preview; compiled (npTc) and source (border) formats.
 - [ ] Template-based "new component" scaffolds (with user-supplied templates; vendor templates are not bundled).

@@ -17,7 +17,7 @@ import { groupElements, lenientXml, removeElements, setAttributes, ungroupElemen
 import { openContextMenu } from '../common/Menu';
 import type { FileInfo, Slot } from '../../lib/types';
 import * as A from '../../state/actions';
-import { toast, useStore } from '../../state/store';
+import { slotSnapshot, toast, useStore } from '../../state/store';
 import { previewDate, previewVariableOverrides, usePreviewGlobals } from '../../state/previewGlobals';
 import { itemReader, saveToInventory, slotReader, useInventory, type ByteReader, type InventoryItem } from '../../state/inventory';
 import { refreshDownloads, useThemeStore } from '../../state/themeStore';
@@ -44,6 +44,8 @@ interface Ctx {
   dir: string;
   files: Map<string, FileInfo>;
   wallpaper?: FileInfo;
+  /** Where the wallpaper comes from, when it is not the layout's own package. */
+  wallpaperSlot?: Slot;
   now: Date;
   /** Milliseconds into the animations, or null for the resting pose (editing). */
   t: number | null;
@@ -347,7 +349,7 @@ function renderNodes(parent: Element, ctx: Ctx): ReactNode[] {
     if (tag === 'Wallpaper') {
       const b = el.hasAttribute('blur') ? evalNumber(el.getAttribute('blur'), ctx.vars) : 0;
       const a = el.hasAttribute('alpha') ? Math.min(1, Math.max(0, evalNumber(el.getAttribute('alpha'), ctx.vars, 255) / 255)) : 1;
-      if (ctx.wallpaper) out.push(<img crossOrigin="anonymous" key={key} data-mk={mk} data-mt={tag} {...fx(el, ctx)} src={urlOf(ctx, ctx.wallpaper)} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', filter: b > 0 ? `blur(${blurPx(b)}px)` : undefined, opacity: a < 1 ? a : undefined }} draggable={false} />);
+      if (ctx.wallpaper) out.push(<img crossOrigin="anonymous" key={key} data-mk={mk} data-mt={tag} {...fx(el, ctx)} src={ctx.wallpaperSlot ? resourceUrl(ctx.wallpaperSlot, ctx.wallpaper.path, ctx.wallpaper.rev) : urlOf(ctx, ctx.wallpaper)} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', filter: b > 0 ? `blur(${blurPx(b)}px)` : undefined, opacity: a < 1 ? a : undefined }} draggable={false} />);
       continue;
     }
     if (CONTAINERS.has(tag)) {
@@ -728,6 +730,8 @@ export interface SceneOptions {
   dir: string;
   files: Map<string, FileInfo>;
   wallpaper?: FileInfo;
+  /** Where the wallpaper comes from, when it is not the layout's own package. */
+  wallpaperSlot?: Slot;
   now: Date;
   t: number | null;
   slot: Slot;
@@ -747,7 +751,7 @@ export function buildScene(doc: Document, ord: Map<Element, number>, o: SceneOpt
   const sw = Number(root.getAttribute('screenWidth')) || 1080;
   const w = lock ? sw : Number(root.getAttribute('width')) || Number(root.getAttribute('w')) || sw;
   const h = lock ? Math.round(sw * o.phone) : o.aspect ? Math.round(w * o.aspect) : Number(root.getAttribute('height')) || Number(root.getAttribute('h')) || Math.round(sw * 0.46);
-  const ctx: Ctx = { vars: systemVars(w, h, o.now), dir: o.dir, files: o.files, wallpaper: o.wallpaper, now: o.now, t: o.t, slot: o.slot, ord, unknown: new Set(), url: o.url };
+  const ctx: Ctx = { vars: systemVars(w, h, o.now), dir: o.dir, files: o.files, wallpaper: o.wallpaper, wallpaperSlot: o.wallpaperSlot, now: o.now, t: o.t, slot: o.slot, ord, unknown: new Set(), url: o.url };
   if (ctx.wallpaper) {
     ctx.vars.set('wall.bmp_width', ctx.wallpaper.width ?? w);
     ctx.vars.set('wall.bmp_height', ctx.wallpaper.height ?? h);
@@ -775,7 +779,7 @@ export function buildScene(doc: Document, ord: Map<Element, number>, o: SceneOpt
   }
   const nodes = renderNodes(root, ctx);
   const hasWallpaper = lock && root.getElementsByTagName('Wallpaper').length > 0;
-  return { w, h, lock, nodes, unknown: [...ctx.unknown], hasWallpaper, wallpaper: ctx.wallpaper, slot: o.slot, vars: ctx.vars };
+  return { w, h, lock, nodes, unknown: [...ctx.unknown], hasWallpaper, wallpaper: ctx.wallpaper, wallpaperSlot: o.wallpaperSlot, slot: o.slot, vars: ctx.vars };
 }
 
 /** Manifests of a part, the main one first (the lock screen's advance/manifest.xml). */
@@ -808,10 +812,14 @@ export function useMamlScene(
     now?: Date;
     /** Content provider columns (live weather) instead of the sample ones. */
     columns?: Record<string, string[]>;
+    /** Draw over another package's wallpaper (the Theme Mixer's result). */
+    wallpaper?: { file?: FileInfo; slot: Slot };
+    /** Files to draw as if they were not in the package. */
+    without?: Set<string>;
   } = {},
 ) {
   const slot = opts.slot ?? 'main';
-  const snapshot = useStore((s) => (slot === 'ref' ? s.reference : s.project));
+  const snapshot = useStore((s) => slotSnapshot(s, slot));
   const screen = useStore((s) => (s.selectedSerial ? (s.deviceDetails[s.selectedSerial]?.screenOverride ?? s.deviceDetails[s.selectedSerial]?.screen) : null));
   const projectFiles = useMemo(() => snapshot?.files ?? [], [snapshot]);
   const manifests = useMemo(() => partManifests(projectFiles, componentId), [projectFiles, componentId]);
@@ -901,15 +909,16 @@ export function useMamlScene(
   if (parsed?.doc) lastGood.current = parsed;
   const good = parsed?.doc ? parsed : lastGood.current;
 
-  const files = useMemo(() => new Map(projectFiles.map((f) => [f.path, f])), [projectFiles]);
+  const without = opts.without;
+  const files = useMemo(() => new Map(projectFiles.filter((f) => !without?.has(f.path)).map((f) => [f.path, f])), [projectFiles, without]);
   const overrideKey = opts.overrides ? JSON.stringify(opts.overrides) : '';
   const overrides = useMemo(() => (overrideKey ? (JSON.parse(overrideKey) as Record<string, number | string>) : null), [overrideKey]);
   const pages = useMemo(() => findPages(good?.doc ?? null), [good]);
   const scene = useMemo(() => {
     if (!good?.doc || !manifest || !('ord' in good) || !good.ord) return null;
     const phone = opts.ratio && opts.ratio > 1 ? opts.ratio : screen && screen.width && screen.height ? Math.max(screen.width, screen.height) / Math.min(screen.width, screen.height) : 20 / 9;
-    return buildScene(good.doc, good.ord, { phone, aspect: opts.aspect, dir: manifest.path.replace(/manifest\.xml$/i, ''), files, wallpaper: findWallpaper(projectFiles, true), now: opts.now ?? previewDate(now, globalTime), t: opts.animate ? t : null, slot, config, globals: globalOverrides, overrides, columns: opts.columns });
-  }, [good, manifest, files, now, opts.now, opts.columns, t, screen, projectFiles, opts.animate, opts.ratio, opts.aspect, slot, config, overrideKey, globalTime, globalOverrides]);
+    return buildScene(good.doc, good.ord, { phone, aspect: opts.aspect, dir: manifest.path.replace(/manifest\.xml$/i, ''), files, wallpaper: opts.wallpaper ? opts.wallpaper.file : findWallpaper(projectFiles, true), wallpaperSlot: opts.wallpaper?.slot, now: opts.now ?? previewDate(now, globalTime), t: opts.animate ? t : null, slot, config, globals: globalOverrides, overrides, columns: opts.columns });
+  }, [good, manifest, files, now, opts.now, opts.columns, t, screen, projectFiles, opts.animate, opts.ratio, opts.aspect, slot, config, overrideKey, globalTime, globalOverrides, opts.wallpaper?.file, opts.wallpaper?.slot]);
 
   /** Write a new manifest text: shown at once, then saved (undoable). */
   const apply = async (next: string) => {
@@ -1567,7 +1576,7 @@ export function MamlCanvas({
       onPointerLeave={() => !drag.current && setHover(null)}
     >
       {scene.lock && !scene.hasWallpaper && scene.wallpaper && (
-        <img crossOrigin="anonymous" src={resourceUrl(scene.slot, scene.wallpaper.path, scene.wallpaper.rev)} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }} draggable={false} />
+        <img crossOrigin="anonymous" src={resourceUrl(scene.wallpaperSlot ?? scene.slot, scene.wallpaper.path, scene.wallpaper.rev)} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }} draggable={false} />
       )}
       {scene.nodes}
       {editable && boxes.hover && !drag.current && <div className="maml-hover" style={{ left: boxes.hover.l, top: boxes.hover.t, width: boxes.hover.w, height: boxes.hover.h, borderWidth: 1.5 * inv }} />}
@@ -1640,9 +1649,9 @@ export function PhoneWidget({ path, width, height, font }: { path: string; width
 }
 
 /** A part's layout scaled to fit its box (Swap dialog previews), main or reference package. */
-export function MamlFit({ componentId, slot = 'main' }: { componentId: string; slot?: Slot }) {
-  const { scene } = useMamlScene(componentId, { slot });
-  const snapshot = useStore((s) => (slot === 'ref' ? s.reference : s.project));
+export function MamlFit({ componentId, slot = 'main', wallpaper, without }: { componentId: string; slot?: Slot; wallpaper?: { file?: FileInfo; slot: Slot }; without?: Set<string> }) {
+  const { scene } = useMamlScene(componentId, { slot, wallpaper, without });
+  const snapshot = useStore((s) => slotSnapshot(s, slot));
   const font = usePackageFont(useMemo(() => themeFontFile(snapshot?.files ?? []), [snapshot]), slot).family ?? undefined;
   const box = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState({ w: 0, h: 0 });

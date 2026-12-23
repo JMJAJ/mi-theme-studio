@@ -36,7 +36,7 @@ const PRESETS = [
 ];
 
 // Public Android package names → labels for the static home mockup.
-const HOME_APPS: [string, string][] = [
+export const HOME_APPS: [string, string][] = [
   ['com.android.contacts', 'Contacts'],
   ['com.android.mms', 'Messages'],
   ['com.android.camera', 'Camera'],

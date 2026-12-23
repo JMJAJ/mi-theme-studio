@@ -485,9 +485,10 @@ pub fn report_markdown(project: &Project, report: &ValidationReport) -> String {
             .unwrap_or_default();
         let _ = writeln!(md, "- {severity}{path}: {}", issue.message);
     }
-    if !project.attributions.is_empty() {
+    let attributions = project.attributions();
+    if !attributions.is_empty() {
         let _ = writeln!(md, "\n## Reused resources\n");
-        for a in &project.attributions {
+        for a in &attributions {
             let _ = writeln!(
                 md,
                 "- {} files from “{}” by {} ({})",

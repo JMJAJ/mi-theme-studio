@@ -6,6 +6,7 @@
 //! rolls back on error.
 
 pub mod classify;
+pub mod compose;
 pub mod history;
 pub mod search;
 #[cfg(test)]
@@ -36,6 +37,29 @@ pub struct Container {
     pub compression: Compression,
 }
 
+/// Whose work a file is, when it was taken from another theme or pack.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Credit {
+    pub title: String,
+    pub author: String,
+    /// The package or store item it was taken from.
+    pub file: String,
+}
+
+impl Credit {
+    /// Credit for files taken from this package.
+    pub fn for_package(source: &Project) -> Arc<Credit> {
+        let author = metadata::parse(source.text(metadata::DESCRIPTION_PATH).as_deref())
+            .fields
+            .iter()
+            .find(|f| f.name == "author" && f.attributes.is_empty())
+            .map(|f| f.value.clone())
+            .unwrap_or_default();
+        Arc::new(Credit { title: source.title(), author, file: source.name.clone() })
+    }
+}
+
+/// One source of the theme and how many of its files are in it now.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attribution {
@@ -43,7 +67,6 @@ pub struct Attribution {
     pub source_author: String,
     pub source_file: String,
     pub files: usize,
-    pub at_ms: u64,
 }
 
 pub struct Project {
@@ -57,7 +80,9 @@ pub struct Project {
     pub baseline: HashMap<String, BlobRef>,
     pub history: History,
     pub import_report: Option<ImportReport>,
-    pub attributions: Vec<Attribution>,
+    /// Files taken from elsewhere, by path. Credit follows a file through edits, renames and
+    /// undo, and ends when the file is deleted or replaced.
+    pub credits: BTreeMap<String, Arc<Credit>>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -108,27 +133,46 @@ impl<'a> Tx<'a> {
         self.project
     }
 
-    pub fn set(&mut self, path: &str, blob: Option<BlobRef>) {
-        let before = self.project.files.get(path).cloned();
-        match self.file_index.get(path) {
-            Some(&index) => self.files[index].after = blob.clone(),
+    fn delta(&mut self, path: &str) -> &mut FileDelta {
+        let index = match self.file_index.get(path) {
+            Some(&index) => index,
             None => {
-                self.file_index.insert(path.to_string(), self.files.len());
+                let index = self.files.len();
+                let blob = self.project.files.get(path).cloned();
+                let credit = self.project.credits.get(path).cloned();
+                self.file_index.insert(path.to_string(), index);
                 self.files.push(FileDelta {
                     path: path.to_string(),
-                    before,
-                    after: blob.clone(),
+                    before: blob.clone(),
+                    after: blob,
+                    credit_before: credit.clone(),
+                    credit_after: credit,
                 });
+                index
             }
-        }
+        };
+        &mut self.files[index]
+    }
+
+    /// Write or remove a file. A file that was already there keeps its credit: this is an edit
+    /// of someone's work. Use [`Tx::set_credit`] when the new contents come from elsewhere.
+    pub fn set(&mut self, path: &str, blob: Option<BlobRef>) {
+        self.delta(path).after = blob.clone();
         match blob {
             Some(blob) => {
                 self.project.files.insert(path.to_string(), blob);
             }
             None => {
                 self.project.files.remove(path);
+                self.set_credit(path, None);
             }
         }
+    }
+
+    /// Say whose work the file at `path` is (`None`: the user's own).
+    pub fn set_credit(&mut self, path: &str, credit: Option<Arc<Credit>>) {
+        self.delta(path).credit_after = credit.clone();
+        self.project.put_credit(path, credit);
     }
 
     pub fn set_container(&mut self, name: &str, container: Option<Arc<Container>>) {
@@ -157,6 +201,7 @@ impl<'a> Tx<'a> {
 
     fn rollback(self) {
         for delta in self.files.into_iter().rev() {
+            self.project.put_credit(&delta.path, delta.credit_before);
             match delta.before {
                 Some(blob) => self.project.files.insert(delta.path, blob),
                 None => self.project.files.remove(&delta.path),
@@ -179,6 +224,32 @@ fn path_error(path: &str, issue: paths::PathIssue) -> AppError {
 }
 
 impl Project {
+    fn put_credit(&mut self, path: &str, credit: Option<Arc<Credit>>) {
+        match credit {
+            Some(credit) => self.credits.insert(path.to_string(), credit),
+            None => self.credits.remove(path),
+        };
+    }
+
+    /// The other people's work that is in the theme now, largest share first.
+    pub fn attributions(&self) -> Vec<Attribution> {
+        let mut counts: BTreeMap<&Credit, usize> = BTreeMap::new();
+        for credit in self.credits.values() {
+            *counts.entry(credit).or_default() += 1;
+        }
+        let mut out: Vec<Attribution> = counts
+            .into_iter()
+            .map(|(credit, files)| Attribution {
+                source_title: credit.title.clone(),
+                source_author: credit.author.clone(),
+                source_file: credit.file.clone(),
+                files,
+            })
+            .collect();
+        out.sort_by(|a, b| b.files.cmp(&a.files));
+        out
+    }
+
     pub fn new_empty(title: &str) -> Project {
         let mut files = BTreeMap::new();
         files.insert(
@@ -206,7 +277,7 @@ impl Project {
             baseline: HashMap::new(),
             history: History::new(false),
             import_report: None,
-            attributions: Vec::new(),
+            credits: BTreeMap::new(),
         }
     }
 
@@ -252,7 +323,7 @@ impl Project {
             baseline,
             history: History::new(true),
             import_report: Some(package.report),
-            attributions: Vec::new(),
+            credits: BTreeMap::new(),
         })
     }
 
@@ -360,7 +431,12 @@ impl Project {
             };
         }
         for delta in &change.files {
-            let target = if forward { &delta.after } else { &delta.before };
+            let (target, credit) = if forward {
+                (&delta.after, &delta.credit_after)
+            } else {
+                (&delta.before, &delta.credit_before)
+            };
+            self.put_credit(&delta.path, credit.clone());
             match target {
                 Some(b) => self.files.insert(delta.path.clone(), b.clone()),
                 None => self.files.remove(&delta.path),
@@ -484,11 +560,50 @@ impl Project {
         })
     }
 
+    /// Put the user's own file in place of an existing one.
+    pub fn replace_file(&mut self, path: &str, data: Vec<u8>, label: &str) -> AppResult<()> {
+        let existing = self
+            .files
+            .get(path)
+            .ok_or_else(|| AppError::not_found(format!("`{path}` is not in the package.")))?;
+        if existing.data == data {
+            return Ok(());
+        }
+        let blob = Blob::new(data, existing.compression);
+        self.transact(label, |tx| {
+            tx.set(path, Some(blob));
+            tx.set_credit(path, None);
+            Ok(())
+        })
+    }
+
+    /// Write files made in the app, often from what the theme already has there.
     pub fn add_files(
         &mut self,
         items: Vec<(String, Vec<u8>)>,
         policy: ConflictPolicy,
         label: &str,
+    ) -> AppResult<BulkResult> {
+        self.write_files(items, policy, label, None)
+    }
+
+    /// Bring in files from outside: `credit` says whose they are (`None`: the user's own).
+    pub fn bring_in(
+        &mut self,
+        items: Vec<(String, Vec<u8>)>,
+        policy: ConflictPolicy,
+        label: &str,
+        credit: Option<Credit>,
+    ) -> AppResult<BulkResult> {
+        self.write_files(items, policy, label, Some(credit.map(Arc::new)))
+    }
+
+    fn write_files(
+        &mut self,
+        items: Vec<(String, Vec<u8>)>,
+        policy: ConflictPolicy,
+        label: &str,
+        credit: Option<Option<Arc<Credit>>>,
     ) -> AppResult<BulkResult> {
         let mut result = BulkResult::default();
         let mut planned: Vec<(String, BlobRef)> = Vec::new();
@@ -524,6 +639,9 @@ impl Project {
         self.transact(label, |tx| {
             for (path, blob) in planned {
                 tx.set(&path, Some(blob));
+                if let Some(credit) = &credit {
+                    tx.set_credit(&path, credit.clone());
+                }
                 result.written.push(path);
             }
             Ok(())
@@ -722,15 +840,19 @@ impl Project {
                 tx.set_container(source, None);
                 tx.set_container(destination, container);
             }
-            let blobs: Vec<(String, Option<BlobRef>)> = moves
+            let moved: Vec<(String, Option<BlobRef>, Option<Arc<Credit>>)> = moves
                 .iter()
-                .map(|(s, d)| (d.clone(), tx.project().files.get(s).cloned()))
+                .map(|(s, d)| {
+                    let project = tx.project();
+                    (d.clone(), project.files.get(s).cloned(), project.credits.get(s).cloned())
+                })
                 .collect();
             for (source, _) in &moves {
                 tx.set(source, None);
             }
-            for (destination, blob) in blobs {
+            for (destination, blob, credit) in moved {
                 tx.set(&destination, blob);
+                tx.set_credit(&destination, credit);
             }
             Ok(())
         })
@@ -773,6 +895,7 @@ impl Project {
 
     pub fn duplicate(&mut self, selection: &[String]) -> AppResult<Vec<String>> {
         let mut planned: Vec<(String, BlobRef)> = Vec::new();
+        let credits: Vec<_> = selection.iter().map(|path| self.credits.get(path).cloned()).collect();
         for path in selection {
             let blob = self.files.get(path).cloned().ok_or_else(|| {
                 AppError::invalid(format!(
@@ -790,8 +913,9 @@ impl Project {
         };
         let created: Vec<String> = planned.iter().map(|(p, _)| p.clone()).collect();
         self.transact(&label, |tx| {
-            for (path, blob) in planned {
+            for ((path, blob), credit) in planned.into_iter().zip(credits) {
                 tx.set(&path, Some(blob));
+                tx.set_credit(&path, credit);
             }
             Ok(())
         })?;
@@ -843,9 +967,11 @@ impl Project {
             tx.set_container(folder, Some(container));
             for file in &files {
                 let blob = tx.project().files.get(file).cloned();
-                let inner = &file[folder.len() + 1..];
+                let credit = tx.project().credits.get(file).cloned();
+                let inner = join_nested(folder, &file[folder.len() + 1..]);
                 tx.set(file, None);
-                tx.set(&join_nested(folder, inner), blob);
+                tx.set(&inner, blob);
+                tx.set_credit(&inner, credit);
             }
             Ok(())
         })?;
@@ -942,7 +1068,7 @@ impl Project {
             writes.push((destination, source.files[&item.source].clone()));
         }
         let label = format!("Copy {} files from {}", writes.len(), source.title());
-        let source_title = source.title();
+        let credit = Credit::for_package(source);
         self.transact(&label, |tx| {
             for name in &needed_containers {
                 let compression = source
@@ -961,38 +1087,24 @@ impl Project {
             }
             for (path, blob) in writes {
                 tx.set(&path, Some(blob));
+                tx.set_credit(&path, Some(credit.clone()));
                 result.written.push(path);
             }
             Ok(())
         })?;
-        if !result.written.is_empty() {
-            let author = metadata::parse(source.text(metadata::DESCRIPTION_PATH).as_deref())
-                .fields
-                .iter()
-                .find(|f| f.name == "author" && f.attributes.is_empty())
-                .map(|f| f.value.clone())
-                .unwrap_or_default();
-            self.attributions.push(Attribution {
-                source_title,
-                source_author: author,
-                source_file: source.name.clone(),
-                files: result.written.len(),
-                at_ms: now_ms(),
-            });
-        }
         Ok(result)
     }
 
     /// Put an external file at `stem.<ext>` (e.g. `wallpaper/default_wallpaper`),
     /// removing other files with the same stem but a different extension, as
-    /// one undoable change, and record where it came from.
+    /// one undoable change, and record whose it is (`None`: the user's own).
     pub fn place_file(
         &mut self,
         stem: &str,
         ext: &str,
         data: Vec<u8>,
         label: &str,
-        attribution: Option<(String, String, String)>,
+        credit: Option<Credit>,
     ) -> AppResult<String> {
         let path = format!("{stem}.{}", ext.to_ascii_lowercase());
         let stem_name = paths::file_name(stem).to_ascii_lowercase();
@@ -1019,16 +1131,51 @@ impl Project {
                 tx.set(sibling, None);
             }
             tx.set(&path, Some(blob));
+            tx.set_credit(&path, credit.map(Arc::new));
             Ok(())
         })?;
-        if let Some((source_title, source_author, source_file)) = attribution {
-            self.attributions.push(Attribution { source_title, source_author, source_file, files: 1, at_ms: now_ms() });
-        }
         Ok(path)
     }
 
     // ----- export ----------------------------------------------------------
 
+    /// Everything needed to pack the theme, copied out in a moment. Packing takes seconds, so it
+    /// runs on this copy while the project stays free for edits, undo and previews.
+    pub fn export_source(&self) -> ExportSource {
+        ExportSource {
+            files: self.files.clone(),
+            containers: self.containers.clone(),
+            outer_order: self.outer_order.clone(),
+        }
+    }
+
+    /// Called after a successful save to `path`.
+    pub fn mark_saved(&mut self, top: Option<u64>, path: Option<PathBuf>) {
+        self.history.mark_saved_at(top);
+        if let Some(path) = path {
+            if let Some(name) = path.file_name() {
+                self.name = name.to_string_lossy().into_owned();
+            }
+            self.source_path = Some(path);
+        }
+        if self.history.top() == top {
+            self.baseline = self
+                .files
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+        }
+    }
+}
+
+/// The files of a theme as they were at one moment, ready to be packed.
+pub struct ExportSource {
+    files: BTreeMap<String, BlobRef>,
+    containers: BTreeMap<String, Arc<Container>>,
+    outer_order: Vec<String>,
+}
+
+impl ExportSource {
     /// Build the bytes of every top-level entry. Component archives whose
     /// children are unchanged are written byte-for-byte from the original.
     pub fn export_entries(&self) -> AppResult<Vec<ExportEntry>> {
@@ -1112,24 +1259,6 @@ impl Project {
             }
         }
         Ok(out)
-    }
-
-    /// Called after a successful save to `path`.
-    pub fn mark_saved(&mut self, top: Option<u64>, path: Option<PathBuf>) {
-        self.history.mark_saved_at(top);
-        if let Some(path) = path {
-            if let Some(name) = path.file_name() {
-                self.name = name.to_string_lossy().into_owned();
-            }
-            self.source_path = Some(path);
-        }
-        if self.history.top() == top {
-            self.baseline = self
-                .files
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-        }
     }
 }
 

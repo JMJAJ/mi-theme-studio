@@ -1,6 +1,7 @@
 // Types mirroring the Rust DTOs in src-tauri/src (serde camelCase).
 
-export type Slot = 'main' | 'ref';
+/** Which open package a file belongs to: the theme, the reference, or a Theme Mixer source. */
+export type Slot = 'main' | 'ref' | `mixer-${string}`;
 export type FileKind = 'image' | 'xml' | 'text' | 'font' | 'audio' | 'video' | 'archive' | 'binary' | 'binaryXml';
 export type FileStatus = 'original' | 'modified' | 'added';
 export type ConflictPolicy = 'skip' | 'overwrite' | 'rename';
@@ -92,7 +93,6 @@ export interface Attribution {
   sourceAuthor: string;
   sourceFile: string;
   files: number;
-  atMs: number;
 }
 
 export interface ProjectSnapshot {
@@ -160,6 +160,17 @@ export interface CopyPlanItem {
   destination: string;
   conflict: boolean;
   size: number;
+}
+
+export interface CompositionSourceRequest {
+  id: Slot;
+  selection: string[];
+}
+
+export interface CompositionRequest {
+  sources: CompositionSourceRequest[];
+  remove: string[];
+  policy: ConflictPolicy;
 }
 
 export type Severity = 'error' | 'warning' | 'info';

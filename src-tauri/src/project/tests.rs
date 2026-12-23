@@ -28,12 +28,50 @@ fn sample_package() -> Vec<u8> {
     ])
 }
 
+fn composition_source_package() -> Vec<u8> {
+    let icons = build_zip(&[(
+        "res/drawable-xxhdpi/com.android.camera.png",
+        b"source camera",
+        Deflated,
+    )]);
+    build_zip(&[
+        (
+            "description.xml",
+            b"<MIUI-Theme><title>Source</title><author>B</author></MIUI-Theme>",
+            Deflated,
+        ),
+        ("icons", &icons, Stored),
+    ])
+}
+
+fn second_composition_source_package() -> Vec<u8> {
+    let icons = build_zip(&[
+        (
+            "res/drawable-xxhdpi/com.android.camera.png",
+            b"second camera",
+            Deflated,
+        ),
+        (
+            "res/drawable-xxhdpi/com.android.contacts.png",
+            b"second contacts",
+            Deflated,
+        ),
+    ]);
+    build_zip(&[
+        (
+            "description.xml",
+            b"<MIUI-Theme><title>Second Source</title><author>C</author></MIUI-Theme>",
+            Deflated,
+        ),
+        ("icons", &icons, Stored),
+    ])
+}
 fn open() -> Project {
     Project::from_bytes(&sample_package(), "Sample.mtz", None, Limits::default()).unwrap()
 }
 
 fn export(project: &Project) -> Vec<u8> {
-    let entries = project.export_entries().unwrap();
+    let entries = project.export_source().export_entries().unwrap();
     let write: Vec<WriteEntry> = entries
         .iter()
         .map(|e| WriteEntry {
@@ -151,6 +189,177 @@ fn undo_redo_and_dirty_tracking() {
     assert_eq!(project.files["wallpaper/default_wallpaper.jpg"].data, b"v2");
     assert!(project.undo().is_ok());
     assert!(project.undo().is_err());
+}
+
+#[test]
+fn composition_replaces_cleanly_in_one_undoable_change() {
+    let mut project = open();
+    let source = Project::from_bytes(
+        &composition_source_package(),
+        "Source.mtz",
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let request = compose::CompositionRequest {
+        sources: vec![compose::CompositionSourceRequest {
+            id: "ref".to_string(),
+            selection: vec!["icons".to_string()],
+        }],
+        remove: vec!["icons".to_string()],
+        policy: ConflictPolicy::Overwrite,
+    };
+
+    let result = compose::apply(&mut project, &[("ref".to_string(), &source)], &request).unwrap().result;
+    assert_eq!(result.written.len(), 1);
+    assert!(result.overwritten.is_empty(), "the icon archive is replaced cleanly");
+    assert_eq!(
+        project.files["icons!/res/drawable-xxhdpi/com.android.camera.png"].data,
+        b"source camera"
+    );
+    assert!(!project
+        .files
+        .contains_key("icons!/res/drawable-xxhdpi/com.android.contacts.png"));
+    assert_eq!(project.history.undo.len(), 1);
+    assert_eq!(project.history.undo[0].label, "Mix in Source");
+    assert_eq!(project.attributions().len(), 1);
+    assert_eq!(project.attributions()[0].source_author, "B");
+
+    project.undo().unwrap();
+    assert!(project.attributions().is_empty(), "undoing the mix undoes its credit");
+    assert_eq!(
+        project.files["icons!/res/drawable-xxhdpi/com.android.camera.png"].data,
+        b"camera"
+    );
+    assert!(project
+        .files
+        .contains_key("icons!/res/drawable-xxhdpi/com.android.contacts.png"));
+}
+
+#[test]
+fn composition_supports_multiple_sources_and_file_selection() {
+    let mut project = open();
+    let first = Project::from_bytes(
+        &composition_source_package(),
+        "First.mtz",
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let second = Project::from_bytes(
+        &second_composition_source_package(),
+        "Second.mtz",
+        None,
+        Limits::default(),
+    )
+    .unwrap();
+    let request = compose::CompositionRequest {
+        sources: vec![
+            compose::CompositionSourceRequest {
+                id: "first".to_string(),
+                selection: vec![
+                    "icons!/res/drawable-xxhdpi/com.android.camera.png".to_string(),
+                ],
+            },
+            compose::CompositionSourceRequest {
+                id: "second".to_string(),
+                selection: vec![
+                    "icons!/res/drawable-xxhdpi/com.android.contacts.png".to_string(),
+                ],
+            },
+        ],
+        remove: vec!["icons".to_string()],
+        policy: ConflictPolicy::Overwrite,
+    };
+
+    let sources = vec![("first".to_string(), &first), ("second".to_string(), &second)];
+    let mixed = compose::apply(&mut project, &sources, &request).unwrap();
+    assert_eq!(mixed.result.written.len(), 2);
+    assert!(mixed.result.overwritten.is_empty(), "clean removal clears old icon conflicts");
+    assert_eq!(mixed.taken["first"], vec!["icons!/res/drawable-xxhdpi/com.android.camera.png"]);
+    assert_eq!(mixed.taken["second"], vec!["icons!/res/drawable-xxhdpi/com.android.contacts.png"]);
+    assert_eq!(
+        project.files["icons!/res/drawable-xxhdpi/com.android.camera.png"].data,
+        b"source camera"
+    );
+    assert_eq!(
+        project.files["icons!/res/drawable-xxhdpi/com.android.contacts.png"].data,
+        b"second contacts"
+    );
+    assert_eq!(project.history.undo.len(), 1);
+    assert_eq!(project.attributions().len(), 2);
+
+    project.undo().unwrap();
+    assert_eq!(
+        project.files["icons!/res/drawable-xxhdpi/com.android.camera.png"].data,
+        b"camera"
+    );
+    assert!(project
+        .files
+        .contains_key("icons!/res/drawable-xxhdpi/com.android.contacts.png"));
+}
+
+#[test]
+fn composition_can_only_leave_files_out() {
+    let mut project = open();
+    let contacts = "icons!/res/drawable-xxhdpi/com.android.contacts.png";
+    let mut request = compose::CompositionRequest {
+        sources: Vec::new(),
+        remove: vec![contacts.to_string()],
+        policy: ConflictPolicy::Overwrite,
+    };
+    compose::apply(&mut project, &[], &request).unwrap();
+    assert!(!project.files.contains_key(contacts));
+    assert_eq!(project.history.undo.len(), 1);
+    assert!(project.attributions().is_empty());
+    project.undo().unwrap();
+    assert!(project.files.contains_key(contacts));
+
+    request.remove.clear();
+    assert!(compose::apply(&mut project, &[], &request).is_err(), "nothing chosen");
+}
+
+#[test]
+fn credits_follow_the_files() {
+    let camera = "icons!/res/drawable-xxhdpi/com.android.camera.png";
+    let mut project = open();
+    let source = Project::from_bytes(&composition_source_package(), "Source.mtz", None, Limits::default()).unwrap();
+    let credited = |p: &Project| p.attributions().iter().map(|a| (a.source_title.clone(), a.files)).collect::<Vec<_>>();
+    let copy = |p: &mut Project| p.copy_from(&source, &[camera.to_string()], None, ConflictPolicy::Overwrite).unwrap();
+
+    copy(&mut project);
+    copy(&mut project);
+    assert_eq!(credited(&project), [("Source".to_string(), 1)], "copying again adds no second credit");
+
+    // Editing, renaming and duplicating somebody's icon does not make it yours.
+    project.put_file(camera, b"tinted".to_vec(), "Tint").unwrap();
+    let renamed = project.rename(camera, "com.example.camera.png").unwrap();
+    project.duplicate(&[renamed.clone()]).unwrap();
+    assert_eq!(credited(&project), [("Source".to_string(), 2)]);
+    project.undo().unwrap();
+    assert_eq!(project.credits.keys().collect::<Vec<_>>(), [&renamed]);
+
+    // Your own picture in its place does, and so does deleting it.
+    project.replace_file(&renamed, b"mine".to_vec(), "Replace").unwrap();
+    assert!(credited(&project).is_empty());
+    project.undo().unwrap();
+    assert_eq!(credited(&project).len(), 1);
+    project.delete(&["icons".to_string()]).unwrap();
+    assert!(credited(&project).is_empty());
+
+    project.goto(None).unwrap();
+    assert!(credited(&project).is_empty());
+    while project.redo().is_ok() {}
+    project.undo().unwrap();
+    assert_eq!(credited(&project), [("Source".to_string(), 1)]);
+
+    // A change that fails half-way leaves the credits as they were.
+    let failed = project.transact("Fail", |tx| {
+        tx.set(&renamed, None);
+        Err::<(), _>(AppError::invalid("stop"))
+    });
+    assert!(failed.is_err());
+    assert_eq!(credited(&project), [("Source".to_string(), 1)]);
 }
 
 #[test]
@@ -305,7 +514,7 @@ fn copy_from_reference_creates_components_and_attribution() {
         .unwrap();
     assert_eq!(result.written.len(), 2);
     assert!(project.is_container("icons"));
-    assert_eq!(project.attributions[0].source_title, "Sample");
+    assert_eq!(project.attributions()[0].source_title, "Sample");
     // Copying into a folder flattens the component prefix.
     let into = project
         .plan_copy(
@@ -341,12 +550,12 @@ fn place_file_replaces_same_stem_and_records_source() {
             "PNG",
             b"\x89PNG new".to_vec(),
             "Use wallpaper",
-            Some(("Sky".into(), "Ann".into(), "Theme store · w-1".into())),
+            Some(Credit { title: "Sky".into(), author: "Ann".into(), file: "Theme store · w-1".into() }),
         )
         .unwrap();
     assert_eq!(path, "wallpaper/default_wallpaper.png");
     assert!(!project.files.contains_key("wallpaper/default_wallpaper.jpg"), "old extension removed");
-    assert_eq!(project.attributions.last().unwrap().source_title, "Sky");
+    assert_eq!(project.attributions().last().unwrap().source_title, "Sky");
     project.undo().unwrap();
     assert!(project.files.contains_key("wallpaper/default_wallpaper.jpg"));
     assert!(!project.files.contains_key("wallpaper/default_wallpaper.png"));

@@ -55,7 +55,7 @@ fn entries(data: &[u8]) -> Vec<(String, Vec<u8>)> {
 }
 
 fn export(project: &Project) -> Vec<u8> {
-    let entries = project.export_entries().unwrap();
+    let entries = project.export_source().export_entries().unwrap();
     let write: Vec<WriteEntry> = entries
         .iter()
         .map(|e| WriteEntry { path: &e.path, data: e.bytes(), compression: e.compression })

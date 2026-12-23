@@ -38,6 +38,7 @@ import type { DeviceApp, IconPackImport, IconPackInfo, IconPackStyle, TryOnResul
   DeviceDetails,
   MetadataView,
   ProjectSnapshot,
+  CompositionRequest,
   RecoveryInfo,
   SaveResult,
   ScreenshotInfo,
@@ -159,9 +160,12 @@ export const api = {
   referenceOpen: (path: string) => call<ProjectSnapshot>('reference_open', { path }),
   referenceSnapshot: () => call<ProjectSnapshot | null>('reference_snapshot'),
   referenceClose: () => call<void>('reference_close'),
+  referenceSourceOpen: (id: string, path: string) => call<ProjectSnapshot>('reference_source_open', { id, path }),
+  referenceSourceClose: (id: string) => call<void>('reference_source_close', { id }),
   referencePlan: (paths: string[], folder: string | null) => call<CopyPlanItem[]>('reference_plan', { paths, folder }),
   referenceCopy: (paths: string[], folder: string | null, policy: ConflictPolicy) =>
     call<BulkResponse>('reference_copy', { paths, folder, policy }),
+  referenceCompose: (request: CompositionRequest) => call<BulkResponse>('reference_compose', { request }),
 
   adbStatus: (quiet = false, withVersion = true) => call<AdbStatus>('adb_status', { quiet, withVersion }),
   adbRestartServer: () => call<AdbStatus>('adb_restart_server'),

@@ -2,7 +2,7 @@
 //! for every path it touched, so undo and redo are exact and cheap.
 
 use crate::package::blob::BlobRef;
-use crate::project::Container;
+use crate::project::{Container, Credit};
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +14,9 @@ pub struct FileDelta {
     pub path: String,
     pub before: Option<BlobRef>,
     pub after: Option<BlobRef>,
+    /// Whose work the file was before and after, so credits are undone with the files.
+    pub credit_before: Option<Arc<Credit>>,
+    pub credit_after: Option<Arc<Credit>>,
 }
 
 #[derive(Debug, Clone)]
@@ -34,7 +37,9 @@ pub struct Change {
 
 impl Change {
     pub fn is_empty(&self) -> bool {
-        self.files.iter().all(|d| same(&d.before, &d.after))
+        self.files
+            .iter()
+            .all(|d| same(&d.before, &d.after) && d.credit_before == d.credit_after)
             && self
                 .containers
                 .iter()

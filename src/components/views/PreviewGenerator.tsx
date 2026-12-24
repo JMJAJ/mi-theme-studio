@@ -13,6 +13,7 @@ import type { Mode } from '../../lib/colorTokens';
 import type { SlotId, SurfaceId } from '../../lib/surfacePreview';
 import type { FileInfo } from '../../lib/types';
 import { usePreviewGlobals } from '../../state/previewGlobals';
+import { notePreviewsDrawn } from '../../state/publishNotes';
 import { useStore } from '../../state/store';
 import * as A from '../../state/actions';
 import { Modal } from '../common/Modal';
@@ -56,16 +57,24 @@ const NOTHING: ReadonlySet<SlotId> = new Set();
 /** 10:08, in minutes. */
 const COVER_TIME = 608;
 
-const usePreviewRequest = create<{ open: boolean }>(() => ({ open: false }));
+/** Start with the pictures instead of the layout: draw every screen, or tick only some groups (`launcher`, `icons`…). */
+export interface PreviewRequest {
+  draw?: 'all' | string[];
+  /** Offer to take the pictures the theme has now away. */
+  replace?: boolean;
+}
+
+const usePreviewRequest = create<{ request: PreviewRequest | null }>(() => ({ request: null }));
 
 /** Open the preview generator from anywhere. */
-export const openPreviews = () => usePreviewRequest.setState({ open: true });
+export const openPreviews = (request: PreviewRequest = {}) => usePreviewRequest.setState({ request });
 
 export function PreviewHost() {
-  const open = usePreviewRequest((s) => s.open);
+  const request = usePreviewRequest((s) => s.request);
   const hasProject = useStore((s) => !!s.project);
-  if (!open || !hasProject) return null;
-  return <PreviewGenerator onClose={() => usePreviewRequest.setState({ open: false })} onSaved={() => A.goTo('design', 'previews')} />;
+  if (!request || !hasProject) return null;
+  // Asked for from a check: stay there, so the next thing on the list is in sight.
+  return <PreviewGenerator request={request} onClose={() => usePreviewRequest.setState({ request: null })} onSaved={() => !request.draw && A.goTo('design', 'previews')} />;
 }
 
 // ---------- small helpers ----------
@@ -123,7 +132,7 @@ function Wallpaper({ file }: { file: FileInfo | undefined }) {
 
 // ---------- the dialog ----------
 
-export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved }: { res?: { w: number; h: number }; wallPath?: string | null; onClose: () => void; onSaved?: () => void }) {
+export function PreviewGenerator({ res: size, wallPath = null, request = {}, onClose, onSaved }: { res?: { w: number; h: number }; wallPath?: string | null; request?: PreviewRequest; onClose: () => void; onSaved?: () => void }) {
   const project = useStore((s) => s.project);
   // The connected phone's screen when known, else a common 20:9 size.
   const screen = useStore((s) => (s.selectedSerial ? (s.deviceDetails[s.selectedSerial]?.screenOverride ?? s.deviceDetails[s.selectedSerial]?.screen) : null));
@@ -158,7 +167,7 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
     }
   }, [layout, storeKey]);
   const slotsOf = (list: (string | null)[]) => list.map((p) => (p ? (byPath.get(p) ?? null) : null));
-  const [tab, setTab] = useState<'layout' | 'pictures'>('layout');
+  const [tab, setTab] = useState<'layout' | 'pictures'>(request.draw ? 'pictures' : 'layout');
   const colors = useHomeColors(files);
   const tone = useWallpaperTone(homeWall, h / w);
   const lockTone = useWallpaperTone(lockWall, h / w);
@@ -231,12 +240,12 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
   }, [w, h, homeWall, lockWall, time, now, font, tone, lockTone, layout, byPath, colors, clock, dots, hasLock, lockPages, model, mode]);
 
   // Rendering: every screen mounted off-screen, captured one after another.
-  const [run, setRun] = useState(0);
+  const [run, setRun] = useState(request.draw ? 1 : 0);
   const [rendering, setRendering] = useState(false);
   const [progress, setProgress] = useState(0);
   const [images, setImages] = useState<Record<string, string>>({});
   const [chosen, setChosen] = useState<Set<string>>(new Set());
-  const [removeOld, setRemoveOld] = useState(false);
+  const [removeOld, setRemoveOld] = useState(!!request.replace);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nodes = useRef(new Map<string, HTMLDivElement>());
@@ -259,10 +268,19 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
     setRendering(true);
     setProgress(0);
     setError(null);
-    setDrawnKey(layoutKeyRef.current);
     (async () => {
-      // Let the font and the lock screen layout load before the first capture.
-      await new Promise((r) => setTimeout(r, 300));
+      // Let the font and the lock screen layout load before the first capture; right after
+      // opening, the lock screen's pages and the system screens are still being read.
+      let ids = '';
+      for (let quiet = 0, waited = 0; quiet < 2 && waited < 12; waited++) {
+        await new Promise((r) => setTimeout(r, 300));
+        const now = shotsRef.current.map((s) => s.id).join();
+        quiet = now === ids ? quiet + 1 : 0;
+        ids = now;
+      }
+      if (cancelled) return;
+      // Not before: opening this way sets the clocks while the first drawing is already asked for.
+      setDrawnKey(layoutKeyRef.current);
       const fontCss = await themeFontCss(fontFile, font);
       const next: Record<string, string> = {};
       let failed = 0;
@@ -282,7 +300,8 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
       }
       if (cancelled) return;
       setImages(next);
-      setChosen(new Set(Object.keys(next)));
+      const wanted = Array.isArray(request.draw) ? request.draw : null;
+      setChosen(new Set(list.filter((s) => next[s.id] && (!wanted || wanted.includes(s.group))).map((s) => s.id)));
       if (failed) setError(`${failed} screen${failed === 1 ? '' : 's'} could not be drawn.`);
       setRendering(false);
     })();
@@ -300,8 +319,11 @@ export function PreviewGenerator({ res: size, wallPath = null, onClose, onSaved 
     setError(null);
     try {
       const out = picked.map((s) => ({ path: `preview/${prefix}${s.id}.jpg`, bytes: dataUrlBytes(images[s.id]) }));
+      const saved = new Set(out.map((f) => f.path.toLowerCase().replace(/\.\w+$/, '')));
+      const all = removeOld || files.every((f) => f.component !== 'previews' || f.kind !== 'image' || saved.has(f.path.toLowerCase().replace(/\.\w+$/, '')));
       const ok = await A.savePreviewImages(out, removeOld);
       if (ok) {
+        void notePreviewsDrawn(all);
         onSaved?.();
         onClose();
       } else setError('The pictures could not be added to the theme.');

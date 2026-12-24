@@ -1,7 +1,8 @@
 // Typed wrappers over the native commands. All file system, archive and
 // device work happens in Rust; the UI only calls these.
 import { invoke } from '@tauri-apps/api/core';
-import type { AppIcon, DeviceApp, IconPackImport, IconPackInfo, IconPackLook, IconPackStyle, LookChoice, TryOnResult, ConvertResult,
+import type { PartPrint } from './publishRecord';
+import type { AppIcon, DeviceApp, LocalizedText, IconPackImport, IconPackInfo, IconPackLook, IconPackStyle, LookChoice, TryOnResult, ConvertResult,
   LicenceReport,
   LocalImageData, LocalImageListing, TerminalResult,
   LicenseOutcome,
@@ -151,7 +152,10 @@ export const api = {
   imagesConvert: (paths: string[]) => call<{ snapshot: ProjectSnapshot; result: ConvertResult }>('images_convert', { paths }),
 
   metadataGet: (slot: Slot = 'main') => call<MetadataView>('metadata_get', { slot }),
-  metadataUpdate: (fields: FieldUpdate[], label?: string) => call<ProjectSnapshot>('metadata_update', { fields, label }),
+  /** Texts per language that were copies of a changed field change with it. */
+  metadataUpdate: (fields: FieldUpdate[], label?: string, localized?: LocalizedText[]) => call<ProjectSnapshot>('metadata_update', { fields, localized, label }),
+  /** A fingerprint of each part of the open theme, or of the .mtz at `path`. */
+  themePrints: (path?: string) => call<PartPrint[]>('theme_prints', { path }),
 
   undo: () => call<ProjectSnapshot>('history_undo'),
   redo: () => call<ProjectSnapshot>('history_redo'),
@@ -162,6 +166,8 @@ export const api = {
   reportSave: (path: string) => call<void>('report_save', { path }),
 
   autosave: () => call<RecoveryInfo | null>('autosave'),
+  /** Drops the open theme's recovery copy; the theme stays open. */
+  autosaveDiscard: () => call<void>('autosave_discard'),
   recoveryRestore: () => call<ProjectSnapshot>('recovery_restore'),
   recoveryDiscard: () => call<void>('recovery_discard'),
 
@@ -272,6 +278,8 @@ export const api = {
   designerProofInfo: () => call<DesignerProofInfo>('designer_proof_info'),
   designerProofScan: (paths: string[]) => call<DesignerProofEntry[]>('designer_proof_scan', { paths }),
   designerProofBuild: (request: DesignerProofRequest) => call<DesignerProofResult>('designer_proof_build', { request }),
+  /** What the proof would hold, without building it. */
+  designerProofOutline: (request: DesignerProofRequest) => call<DesignerProofOutline>('designer_proof_outline', { request }),
   designerProducts: () => call<{ total: number; data: DesignerProductRow[] }>('designer_products'),
   designerProduct: (productId: string) => call<DesignerProductDetail>('designer_product', { productId }),
   designerProductVersions: (productId: string) => call<DesignerVersionRow[]>('designer_product_versions', { productId }),
@@ -279,6 +287,8 @@ export const api = {
 
 export interface DesignerStatus {
   signedIn: boolean;
+  /** The Mi account works, but has no designer profile yet. */
+  unregistered: boolean;
   manualCookie: boolean;
   nickname: string | null;
   designerId: number | null;
@@ -373,6 +383,8 @@ export interface DesignerProofRequest {
   output?: string;
   designer: string;
   title: string;
+  /** Version the declaration names; the theme's own when left out. */
+  version?: string;
   includeArtwork: boolean;
   extraFiles: string[];
   sources: string;
@@ -401,6 +413,12 @@ export interface DesignerProofEntry {
   source: boolean;
   /** Layers in a PSD, PSB or XCF; 0 or 1 is a flattened file, null is unknown. */
   layers: number | null;
+}
+export interface DesignerProofOutline {
+  entries: { name: string; size: number; kind: 'declaration' | 'sources' | 'source' | 'documents' | 'supporting' | 'image'; layers: number | null }[];
+  bytes: number;
+  /** The declaration as it would be sent; empty for the designer's own proof. */
+  declaration: string;
 }
 export interface DesignerProofResult { path: string; bytes: number; files: number }
 export interface DesignerUploadProgress { what: 'package' | 'video' | 'copyright'; sent: number; total: number }

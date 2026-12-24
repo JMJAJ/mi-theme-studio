@@ -25,6 +25,7 @@ pub mod iconpack;
 pub mod resources;
 pub mod inventory;
 pub mod package;
+pub mod prints;
 pub mod project;
 pub mod protocol;
 pub mod provenance;
@@ -86,6 +87,7 @@ pub fn run() {
                 data: resolver.app_data_dir()?,
             };
             let settings = storage::load_settings(&paths);
+            storage::set_aside_recovery(&paths);
             let mut state = AppState::new(paths, settings);
             if let Ok(resources) = resolver.resource_dir() {
                 let bundled_adb = resources.join("scrcpy").join(if cfg!(windows) { "adb.exe" } else { "adb" });
@@ -143,6 +145,7 @@ pub fn run() {
             commands::images_convert,
             commands::metadata_get,
             commands::metadata_update,
+            prints::theme_prints,
             commands::history_undo,
             commands::history_redo,
             commands::history_goto,
@@ -150,6 +153,7 @@ pub fn run() {
             commands::project_validate,
             commands::report_save,
             commands::autosave,
+            commands::autosave_discard,
             commands::recovery_restore,
             commands::recovery_discard,
             commands::reference_open,
@@ -235,6 +239,7 @@ pub fn run() {
             designer::designer_submit,
             designer::designer_proof_info,
             designer::designer_proof_build,
+            designer::designer_proof_outline,
             designer::designer_proof_scan,
             designer::designer_products,
             designer::designer_product,

@@ -469,6 +469,9 @@ const FRAME = 33;
 const DOUBLE_MS = 300;
 const DOUBLE_PX = 60;
 const LOG_LIMIT = 600;
+/** No layout needs one command to set off more steps than this, or to nest them deeper; a slip should not hang the preview. */
+const MOST_STEPS = 50_000;
+const DEEPEST = 200;
 /** Commands that change nothing a preview could show. */
 const SILENT = new Set(['FrameRateCommand', 'SensorCommand', 'CanvasDrawerCommand']);
 /** What can hold things to touch, and is on show. */
@@ -529,6 +532,8 @@ interface Sim {
   touch: { x: number; y: number; lastY: number; list: Element | null; scrolling: boolean } | null;
   log: LogEntry[];
   unsupported: Set<string>;
+  /** Commands that would not come to an end; they are left out from then on. */
+  endless: Set<Element>;
 }
 
 const cloneSim = (s: Sim): Sim => ({
@@ -543,6 +548,7 @@ const cloneSim = (s: Sim): Sim => ({
   rows: new Map(s.rows),
   seen: new Map(s.seen),
   unsupported: new Set(s.unsupported),
+  endless: new Set(s.endless),
   touch: s.touch && { ...s.touch },
 });
 
@@ -557,6 +563,10 @@ export class MamlRun {
   private saved: Sim[];
   private inputs: readonly RunInput[] = [];
   private fixed: Map<string, Value>;
+  /** The command being carried out that no other one set off, how deep inside it we are, and the steps it has left. */
+  private outer: Element | null = null;
+  private depth = 0;
+  private left = 0;
 
   constructor(
     root: Element,
@@ -770,6 +780,7 @@ export class MamlRun {
       touch: null,
       log: [],
       unsupported: new Set(),
+      endless: new Set(),
     };
     if (o.wallpaper) {
       s.vars.set('wall.bmp_width', o.wallpaper.w);
@@ -1004,6 +1015,37 @@ export class MamlRun {
   }
 
   private carryOut(s: Sim, cmd: Element, copy: Copy) {
+    if (!this.depth) {
+      if (s.endless.has(cmd)) return;
+      this.outer = cmd;
+      this.left = MOST_STEPS;
+    }
+    if (!this.step(s)) return;
+    this.depth++;
+    try {
+      this.run(s, cmd, copy);
+    } finally {
+      this.depth--;
+    }
+  }
+
+  /** Count one more command or round of a loop. False when it has to stop here. */
+  private step(s: Sim): boolean {
+    if (this.left > 0 && this.depth < DEEPEST) {
+      this.left--;
+      return true;
+    }
+    this.left = 0;
+    const { outer } = this;
+    if (outer && !s.endless.has(outer)) {
+      s.endless.add(outer);
+      const what = [label(outer), outer.getAttribute('target')].filter(Boolean).join(' ');
+      this.hint(s, `${what} repeats too often or calls itself without an end. The preview stopped it and leaves it out from here on; on the phone it can freeze the lock screen.`);
+    }
+    return false;
+  }
+
+  private run(s: Sim, cmd: Element, copy: Copy) {
     this.enter(s, copy);
     const get = (name: string) => cmd.getAttribute(name);
     const num = (name: string) => Math.trunc(evalNumber(get(name), s.vars));
@@ -1032,6 +1074,7 @@ export class MamlRun {
         const end = cmd.hasAttribute('count') ? begin + num('count') - 1 : num('end');
         // No layout needs more rounds than this; a slip should not hang the preview.
         for (let i = begin; i <= Math.min(end, begin + 999); i++) {
+          if (!this.step(s)) return;
           const index = get('indexName');
           if (index) s.vars.set(index, i);
           if (cmd.hasAttribute('loopCondition') && evalNumber(get('loopCondition'), s.vars) <= 0) return;

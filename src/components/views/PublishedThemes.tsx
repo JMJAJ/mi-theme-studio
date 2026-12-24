@@ -6,7 +6,9 @@ import { ChevronDown, ChevronRight, CircleUserRound, Download, ExternalLink, Loa
 import { api, errorMessage, type DesignerProductDetail, type DesignerProductRow, type DesignerVersionRow } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
 import { useStore } from '../../state/store';
-import { canUpdate, refreshPublished, refusalReasons, reviewState, signIn, startPublishing, usePublish, usePublished } from '../../state/publish';
+import type { Review } from '../../lib/publishRecord';
+import { noteStation, recordOf, useNotes, useRecord } from '../../state/publishNotes';
+import { canUpdate, existingEntry, refreshPublished, refusalReasons, reviewState, signIn, startPublishing, usePublish, usePublished } from '../../state/publish';
 
 const STATION = 'https://zhuti.designer.intl.xiaomi.com';
 const SYSTEMS: Record<string, string> = { V12: 'MIUI 12', V15: 'Xiaomi HyperOS', V17: 'Xiaomi HyperOS 3' };
@@ -33,6 +35,7 @@ export function PublishedThemes() {
   const project = useStore((s) => s.project);
   const { rows, loading, loaded, error } = usePublished();
   const [open, setOpen] = useState<string | null>(null);
+  const productId = useRecord()?.productId;
 
   useEffect(() => {
     if (designer?.signedIn && !loaded && !loading) void refreshPublished();
@@ -40,8 +43,8 @@ export function PublishedThemes() {
 
   if (!designer) return null;
 
-  const title = project?.title.trim().toLowerCase() ?? '';
-  const isThis = (row: DesignerProductRow) => !!title && row.productName.trim().toLowerCase() === title;
+  const mine = project ? existingEntry(rows, productId, project.title) : undefined;
+  const isThis = (row: DesignerProductRow) => row === mine;
   const sorted = [...rows].sort((a, b) => Number(isThis(b)) - Number(isThis(a)));
 
   return (
@@ -103,6 +106,7 @@ function ProductRow({ row, mine, open, onToggle }: { row: DesignerProductRow; mi
     try {
       const [d, v] = await Promise.all([api.designerProduct(row.productId), api.designerProductVersions(row.productId).catch(() => [])]);
       setDetail(d);
+      noteStation({ ...row, ...d }, d.versionName ?? undefined, refusalReasons(d.refusalReason));
       setVersions(Array.isArray(v) ? v : []);
       return d;
     } catch (e) {
@@ -132,6 +136,9 @@ function ProductRow({ row, mine, open, onToggle }: { row: DesignerProductRow; mi
 
   const why = refusalReasons(detail?.refusalReason);
   const changeLog = detail?.changeLogList ?? [];
+  useNotes();
+  // What the station no longer shows once a theme has been sent again.
+  const past: Review[] = (recordOf({ productId: row.productId, title: row.productName })?.reviews ?? []).filter((r) => r.reasons.length && r.id !== row.auditId).reverse();
   const pack = detail?.originalThemePack;
 
   return (
@@ -176,6 +183,22 @@ function ProductRow({ row, mine, open, onToggle }: { row: DesignerProductRow; mi
                 <div><span className="muted">Proof of copyright</span>{detail.copyrightFilename ? decodeURIComponent(detail.copyrightFilename.replace(/\+/g, ' ')) : '—'}</div>
               </div>
               {detail.description && <p className="published-desc">{detail.description}</p>}
+
+              {past.length > 0 && (
+                <>
+                  <div className="published-sub">Earlier rejections, kept on this computer</div>
+                  <ul className="published-versions">
+                    {past.map((r) => (
+                      <li key={r.id}>
+                        <span className="grow">
+                          <b>{r.version || 'Version not noted'}</b> <span className="muted">{when(r.at)}</span>
+                          {r.reasons.map((x) => <div key={x.text}>{x.text}</div>)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
 
               <div className="published-sub">Versions</div>
               <ul className="published-versions">

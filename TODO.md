@@ -55,6 +55,7 @@
 - [x] Stock resource browser: colours, sizes and pictures of the phone's own apps (`.apk`, apktool folder, or read over ADB) next to the theme, with where they show and what uses them. Checked with Settings, System UI, its plug-in, Clock, POCO Launcher and `framework-res` from HyperOS 3. Reading from a phone is not yet tried on one.
 - [ ] Stock resources: check on a phone that a colour which switches between states cannot be set directly. Two finished themes set 865 colours and none of them is one.
 - [ ] Your own templates: keep a part of a theme as one to start from.
+- [x] Publish readiness: a score and list of what is open, preview sets drawn in one step, texts per language, rejection reasons and choices kept with the theme, change log from the changed parts, and a look at the proof ZIP before it is sent. Tried with made-up station answers only; a real review has not been through it yet.
 - [x] Round-trip checks against real packages (`MTS_SAMPLES`): byte-identical untouched export, reopen, edit locality, validation. Current `<theme>` root and localized `<titles>` handled.
 - [x] Icon pack import (`.apk`): appfilter mapping, bitmap/vector/adaptive icons, recolour and background, source recorded. Not yet checked on a phone.
 - [x] Apps without an icon: plate, mask, frame, size and colour filters (`icon_pattern`, `icon_mask`, `icon_border`, `transform_config.xml`) edited with a preview, icon packs' `iconback`/`iconmask`/`iconupon` taken over, and a coverage report. The preview follows HyperOS's own drawing steps; not yet compared on a phone.

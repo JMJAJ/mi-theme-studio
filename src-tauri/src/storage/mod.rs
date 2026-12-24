@@ -212,6 +212,11 @@ fn prune_backups(dir: &Path, stem: &str, keep: usize) {
     }
 }
 
+// The open theme has one recovery copy, `autosave.mtz` with a `.json`. A copy still there at
+// the next start is from a session that ended without saving: it is set aside as
+// `unsaved-<time>` and stays until the user has restored or discarded it.
+
+/// Writes the recovery copy of the open theme.
 pub fn write_recovery(paths: &AppPaths, info: &RecoveryInfo, data: &[u8]) -> AppResult<()> {
     let dir = paths.recovery_dir();
     atomic_write(&dir.join("autosave.mtz"), data)?;
@@ -220,18 +225,66 @@ pub fn write_recovery(paths: &AppPaths, info: &RecoveryInfo, data: &[u8]) -> App
     atomic_write(&dir.join("autosave.json"), &json)
 }
 
-pub fn read_recovery(paths: &AppPaths) -> Option<(RecoveryInfo, PathBuf)> {
-    let dir = paths.recovery_dir();
-    let info: RecoveryInfo =
-        serde_json::from_slice(&fs::read(dir.join("autosave.json")).ok()?).ok()?;
-    let file = dir.join("autosave.mtz");
+/// Removes the recovery copy of the open theme: it was saved or given up.
+pub fn clear_recovery(paths: &AppPaths) {
+    remove_copy(&paths.recovery_dir().join("autosave.mtz"));
+}
+
+/// The copy whose `.json` this is, with its package.
+fn read_copy(json: &Path) -> Option<(RecoveryInfo, PathBuf)> {
+    let info = serde_json::from_slice(&fs::read(json).ok()?).ok()?;
+    let file = json.with_extension("mtz");
     file.is_file().then_some((info, file))
 }
 
-pub fn clear_recovery(paths: &AppPaths) {
-    let dir = paths.recovery_dir();
-    let _ = fs::remove_file(dir.join("autosave.json"));
-    let _ = fs::remove_file(dir.join("autosave.mtz"));
+fn remove_copy(file: &Path) {
+    let _ = fs::remove_file(file.with_extension("json"));
+    let _ = fs::remove_file(file);
+}
+
+/// At start, before anything is opened: sets aside what the last session left behind.
+pub fn set_aside_recovery(paths: &AppPaths) {
+    let json = paths.recovery_dir().join("autosave.json");
+    let Some((info, file)) = read_copy(&json) else {
+        return;
+    };
+    let aside = paths
+        .recovery_dir()
+        .join(format!("unsaved-{:013}.mtz", info.saved_at_ms));
+    // The package moves last, so one of the two is complete at any time.
+    if fs::copy(&json, aside.with_extension("json")).is_ok() && fs::rename(&file, &aside).is_ok() {
+        let _ = fs::remove_file(&json);
+    }
+}
+
+/// The newest copy set aside that the user has not decided on.
+pub fn read_unsaved(paths: &AppPaths) -> Option<(RecoveryInfo, PathBuf)> {
+    let mut copies: Vec<PathBuf> = fs::read_dir(paths.recovery_dir())
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "json")
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("unsaved-"))
+        })
+        .collect();
+    copies.sort();
+    copies.iter().rev().find_map(|json| read_copy(json))
+}
+
+/// The user does not want this copy.
+pub fn discard_unsaved(file: &Path) {
+    remove_copy(file);
+}
+
+/// A copy was restored: it is the recovery copy of the open theme now.
+pub fn adopt_unsaved(paths: &AppPaths, file: &Path) {
+    clear_recovery(paths);
+    let own = paths.recovery_dir().join("autosave.mtz");
+    if fs::rename(file, &own).is_ok() {
+        let _ = fs::rename(file.with_extension("json"), own.with_extension("json"));
+    }
 }
 
 #[cfg(test)]
@@ -286,11 +339,49 @@ mod tests {
             bytes: 2,
         };
         write_recovery(&paths, &info, b"zz").unwrap();
-        let (read, file) = read_recovery(&paths).unwrap();
-        assert_eq!(read.name, "Theme.mtz");
-        assert_eq!(fs::read(file).unwrap(), b"zz");
+        // Of the session that is running: nothing to offer.
+        assert!(read_unsaved(&paths).is_none());
         clear_recovery(&paths);
-        assert!(read_recovery(&paths).is_none());
+        set_aside_recovery(&paths);
+        assert!(read_unsaved(&paths).is_none());
+    }
+
+    #[test]
+    fn unsaved_work_waits_for_an_answer() {
+        let (_dir, paths) = temp_paths();
+        let copy = |name: &str, at| RecoveryInfo {
+            name: name.into(),
+            source_path: None,
+            saved_at_ms: at,
+            bytes: 1,
+        };
+        let offered =
+            || read_unsaved(&paths).map(|(info, file)| (info.name, fs::read(file).unwrap()));
+
+        // Two sessions in a row end without saving.
+        write_recovery(&paths, &copy("One", 1_000), b"1").unwrap();
+        set_aside_recovery(&paths);
+        write_recovery(&paths, &copy("Two", 20_000), b"2").unwrap();
+        assert_eq!(offered().unwrap().0, "One");
+        set_aside_recovery(&paths);
+        assert_eq!(offered().unwrap(), ("Two".into(), b"2".to_vec()));
+
+        // Working on, saving and closing another theme leaves both alone.
+        write_recovery(&paths, &copy("Three", 30_000), b"3").unwrap();
+        clear_recovery(&paths);
+        assert_eq!(offered().unwrap().0, "Two");
+
+        // Restored: it belongs to the open theme now, and the older one is offered next.
+        adopt_unsaved(&paths, &read_unsaved(&paths).unwrap().1);
+        assert_eq!(offered().unwrap(), ("One".into(), b"1".to_vec()));
+        // A crash right after restoring loses nothing.
+        set_aside_recovery(&paths);
+        assert_eq!(offered().unwrap(), ("Two".into(), b"2".to_vec()));
+
+        discard_unsaved(&read_unsaved(&paths).unwrap().1);
+        discard_unsaved(&read_unsaved(&paths).unwrap().1);
+        assert!(offered().is_none());
+        assert_eq!(fs::read_dir(paths.recovery_dir()).unwrap().count(), 0);
     }
 
     #[test]

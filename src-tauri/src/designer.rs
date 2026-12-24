@@ -63,6 +63,28 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 static SESSION_LOADED: AtomicBool = AtomicBool::new(false);
 /// Set while a finished sign-in is being picked up, so redirects don't race.
 static FINISHING: AtomicBool = AtomicBool::new(false);
+/// Set while the sign-in window is being prepared. A second click must not fetch another
+/// sign-in page: its state cookie would replace the one the first window needs.
+static OPENING: AtomicBool = AtomicBool::new(false);
+
+/// Holds `OPENING` until it is dropped.
+struct Opening;
+
+impl Opening {
+    fn start() -> Option<Self> {
+        if OPENING.swap(true, Ordering::SeqCst) {
+            None
+        } else {
+            Some(Self)
+        }
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENING.store(false, Ordering::SeqCst);
+    }
+}
 
 // ----- session ------------------------------------------------------------------
 
@@ -173,7 +195,24 @@ fn read_answer(mut response: ureq::http::Response<ureq::Body>) -> AppResult<Valu
     Ok(value.get("data").cloned().unwrap_or(Value::Null))
 }
 
+/// Passes a station answer on. When it says the session has ended, the saved one is
+/// forgotten and the UI told, so it stops showing the account as signed in.
+fn noting_sign_out(app: &AppHandle, answer: AppResult<Value>) -> AppResult<Value> {
+    if matches!(&answer, Err(e) if e.code == "designer_signed_out") {
+        let now = status(app);
+        if !now.signed_in {
+            let _ = app.emit("designer-session", now);
+        }
+    }
+    answer
+}
+
 fn get_json(app: &AppHandle, path: &str) -> AppResult<Value> {
+    noting_sign_out(app, fetch_json(app, path))
+}
+
+/// `get_json` without telling the UI about an ended session; `status` works that out itself.
+fn fetch_json(app: &AppHandle, path: &str) -> AppResult<Value> {
     let cookie = cookie_header(app)?;
     let response = agent(30)
         .get(format!("{BASE}{path}"))
@@ -196,7 +235,7 @@ fn post_json(app: &AppHandle, path: &str, body: &Value) -> AppResult<Value> {
         .header("Cookie", cookie)
         .send(serde_json::to_vec(body).unwrap_or_default())
         .map_err(network_error)?;
-    read_answer(response)
+    noting_sign_out(app, read_answer(response))
 }
 
 // ----- multipart upload with progress -------------------------------------------
@@ -282,7 +321,7 @@ fn post_multipart(app: &AppHandle, path: &str, what: &'static str, parts: Vec<Pa
         .header("Cookie", cookie)
         .send(ureq::SendBody::from_owned_reader(reader))
         .map_err(network_error)?;
-    read_answer(response)
+    noting_sign_out(app, read_answer(response))
 }
 
 fn read_file(path: &Path, limit: u64, what: &str) -> AppResult<Vec<u8>> {
@@ -310,6 +349,8 @@ fn has_extension(path: &Path, ext: &str) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct DesignerStatus {
     pub signed_in: bool,
+    /// The Mi account works, but has no designer profile yet.
+    pub unregistered: bool,
     pub manual_cookie: bool,
     pub nickname: Option<String>,
     pub designer_id: Option<i64>,
@@ -323,6 +364,7 @@ fn signed_in_status(data: &Value, manual_cookie: bool) -> DesignerStatus {
     let field = |k: &str| data.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
     DesignerStatus {
         signed_in: true,
+        unregistered: false,
         manual_cookie,
         nickname: field("nickname"),
         designer_id: data.get("designerId").and_then(Value::as_i64),
@@ -337,7 +379,7 @@ fn status(app: &AppHandle) -> DesignerStatus {
     let mut retried = false;
     loop {
         let manual_cookie = current_session(app).is_some_and(|s| s.manual);
-        match get_json(app, "/v1/designers") {
+        match fetch_json(app, "/v1/designers") {
             Ok(data) => return signed_in_status(&data, manual_cookie),
             // A saved session that expired: forget it and try the webview's cookies once.
             Err(e) if e.code == "designer_signed_out" && !retried && current_session(app).is_some() => {
@@ -346,6 +388,7 @@ fn status(app: &AppHandle) -> DesignerStatus {
             }
             Err(e) => {
                 return DesignerStatus {
+                    unregistered: e.code == "designer_unregistered",
                     manual_cookie,
                     message: (e.code != "designer_signed_out").then_some(e.message),
                     ..Default::default()
@@ -427,6 +470,11 @@ fn finish_login(app: &AppHandle) {
             }
             break;
         }
+        // Asking again changes nothing here. The window stays open to register in.
+        if next.unregistered {
+            let _ = app.emit("designer-session", next);
+            break;
+        }
     }
     FINISHING.store(false, Ordering::SeqCst);
 }
@@ -435,6 +483,8 @@ fn finish_login(app: &AppHandle) {
 /// separate window. The app never sees the password; it only keeps the session cookies.
 #[tauri::command]
 pub async fn designer_login_open(app: AppHandle) -> AppResult<()> {
+    // Already on its way.
+    let Some(_opening) = Opening::start() else { return Ok(()) };
     if let Some(window) = app.get_webview_window(LOGIN_WINDOW) {
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -894,25 +944,26 @@ fn is_art(path: &str) -> bool {
 #[tauri::command]
 pub async fn designer_proof_info(app: AppHandle) -> AppResult<ProofInfo> {
     blocking(app, |state, _| {
-        let (designer, author) = {
+        let own = {
             let guard = lock(&state.main);
             let project = guard.as_ref().ok_or_else(AppError::no_project)?;
-            let meta = metadata::parse(project.text(DESCRIPTION_PATH).as_deref());
-            let field = |name: &str| meta.fields.iter().find(|f| f.name == name).map(|f| f.value.trim().to_string()).unwrap_or_default();
-            (field("designer"), field("author"))
+            project.text(DESCRIPTION_PATH).map(|xml| metadata::makers(&xml)).unwrap_or_default()
         };
-        let attributions = third_party(state, &[&designer, &author])?;
+        let attributions = third_party(state, &own.iter().map(String::as_str).collect::<Vec<_>>())?;
         let guard = lock(&state.main);
         let project = guard.as_ref().ok_or_else(AppError::no_project)?;
-        let meta = metadata::parse(project.text(DESCRIPTION_PATH).as_deref());
+        let xml = project.text(DESCRIPTION_PATH);
+        let meta = metadata::parse(xml.as_deref());
         let field = |name: &str| meta.fields.iter().find(|f| f.name == name).map(|f| f.value.trim().to_string()).unwrap_or_default();
+        // The station's page is in English: a theme's English texts come before the plain ones.
+        let shown = |name: &str| xml.as_deref().and_then(|x| metadata::shown_text(x, name)).unwrap_or_default();
         let art: Vec<_> = project.files.iter().filter(|(p, _)| is_art(p)).collect();
         Ok(ProofInfo {
-            title: Some(field("title")).filter(|t| !t.is_empty()).unwrap_or_else(|| project.title()),
-            designer: field("designer"),
-            author: field("author"),
+            title: project.title(),
+            designer: shown("designer"),
+            author: shown("author"),
             version: field("version"),
-            description: field("description"),
+            description: shown("description"),
             keywords: field("keywords"),
             artwork_files: art.len(),
             artwork_bytes: art.iter().map(|(_, b)| b.data.len() as u64).sum(),
@@ -931,6 +982,9 @@ pub struct ProofRequest {
     pub output: Option<String>,
     pub designer: String,
     pub title: String,
+    /// The version being published; the theme's own when omitted.
+    #[serde(default)]
+    pub version: String,
     #[serde(default)]
     pub include_artwork: bool,
     /// Theme images left out of the proof (package paths).
@@ -1317,35 +1371,41 @@ fn sources_list(attributions: &[ProofAttribution]) -> String {
     out
 }
 
+/// Where everything goes in the archive, worked out before anything is read from disk.
+struct ProofLayout {
+    declaration: String,
+    /// The list of other people's work, when there is any.
+    sources: Option<String>,
+    /// Name in the archive, section and the picked file.
+    extras: Vec<(String, &'static str, ExtraEntry)>,
+    /// Names of the theme's images, in the order given.
+    artwork: Vec<String>,
+}
+
+impl ProofLayout {
+    fn working(&self) -> Vec<SourceFile> {
+        self.extras
+            .iter()
+            .filter(|(_, _, e)| e.source)
+            .map(|(name, _, e)| SourceFile { name: name.strip_prefix(PROOF_FOLDER).unwrap_or(name).trim_start_matches('/').to_string(), layers: e.layers })
+            .collect()
+    }
+}
+
 /// Lays the archive out so the working files are the first thing a reviewer sees: one folder with
 /// the declaration and the sources side by side, and subfolders only for what is there.
-fn proof_entries(
-    req: &ProofRequest,
-    version: &str,
-    date: &str,
-    attributions: &[ProofAttribution],
-    artwork: Vec<(String, Vec<u8>)>,
-) -> AppResult<Vec<(String, Vec<u8>, Compression)>> {
+fn proof_layout(req: &ProofRequest, disclosed: bool, artwork: &[&str]) -> ProofLayout {
     let mut used = std::collections::HashSet::new();
-    let declaration_name = unique_name(&mut used, PROOF_FOLDER, DECLARATION_FILE);
-    let sources_name = (!attributions.is_empty()).then(|| unique_name(&mut used, PROOF_FOLDER, SOURCES_FILE));
-
-    let mut files: Vec<(String, Vec<u8>, Compression)> = Vec::new();
-    let mut working: Vec<SourceFile> = Vec::new();
-    let mut total = 0u64;
-    let extras = collect_extra(&req.extra_files, &req.exclude_extra);
-    for extra in &extras {
-        let path = PathBuf::from(&extra.path);
-        let data = read_file(&path, MAX_PROOF_EXTRA_BYTES, &file_name(&path))?;
-        total += data.len() as u64;
-        if total > MAX_PROOF_EXTRA_BYTES {
-            return Err(AppError::new("limit", "The added files are larger than 1 GB together."));
-        }
+    let declaration = unique_name(&mut used, PROOF_FOLDER, DECLARATION_FILE);
+    let sources = disclosed.then(|| unique_name(&mut used, PROOF_FOLDER, SOURCES_FILE));
+    let found = collect_extra(&req.extra_files, &req.exclude_extra);
+    let mut extras = Vec::with_capacity(found.len());
+    for extra in &found {
         let section = if extra.rel.contains('/') {
-            let family: Vec<&ExtraEntry> = extras.iter().filter(|e| e.root == extra.root).collect();
+            let family: Vec<&ExtraEntry> = found.iter().filter(|e| e.root == extra.root).collect();
             folder_section(&family)
         } else {
-            extra_folder(&path)
+            extra_folder(Path::new(&extra.path))
         };
         // A picked folder already called Proof_Of_Copyright is not nested in another one.
         let rel = match extra.rel.split_once('/') {
@@ -1353,25 +1413,38 @@ fn proof_entries(
             _ => extra.rel.as_str(),
         };
         let folder = if section == "source" { PROOF_FOLDER.to_string() } else { format!("{PROOF_FOLDER}/{section}") };
-        let name = unique_name(&mut used, &folder, rel);
-        if extra.source {
-            let shown = name.strip_prefix(PROOF_FOLDER).unwrap_or(&name).trim_start_matches('/').to_string();
-            working.push(SourceFile { name: shown, layers: extra.layers });
-        }
-        files.push((name, data, Compression::Deflated));
+        extras.push((unique_name(&mut used, &folder, rel), section, extra.clone()));
     }
     let art_folder = format!("{PROOF_FOLDER}/theme images");
-    for (path, data) in artwork {
-        // Images are already compressed.
-        files.push((unique_name(&mut used, &art_folder, &path), data, Compression::Stored));
-    }
+    let artwork = artwork.iter().map(|path| unique_name(&mut used, &art_folder, path)).collect();
+    ProofLayout { declaration, sources, extras, artwork }
+}
 
-    let text = declaration(req, version, date, attributions, &working);
-    let mut entries = vec![(declaration_name, text.into_bytes(), Compression::Deflated)];
-    if let Some(name) = sources_name {
+fn proof_entries(
+    req: &ProofRequest,
+    version: &str,
+    date: &str,
+    attributions: &[ProofAttribution],
+    artwork: Vec<(String, Vec<u8>)>,
+) -> AppResult<Vec<(String, Vec<u8>, Compression)>> {
+    let layout = proof_layout(req, !attributions.is_empty(), &artwork.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>());
+    let text = declaration(req, version, date, attributions, &layout.working());
+    let mut entries = vec![(layout.declaration, text.into_bytes(), Compression::Deflated)];
+    if let Some(name) = layout.sources {
         entries.push((name, sources_list(attributions).into_bytes(), Compression::Deflated));
     }
-    entries.append(&mut files);
+    let mut total = 0u64;
+    for (name, _, extra) in layout.extras {
+        let path = PathBuf::from(&extra.path);
+        let data = read_file(&path, MAX_PROOF_EXTRA_BYTES, &file_name(&path))?;
+        total += data.len() as u64;
+        if total > MAX_PROOF_EXTRA_BYTES {
+            return Err(AppError::new("limit", "The added files are larger than 1 GB together."));
+        }
+        entries.push((name, data, Compression::Deflated));
+    }
+    // Images are already compressed.
+    entries.extend(layout.artwork.into_iter().zip(artwork).map(|(name, (_, data))| (name, data, Compression::Stored)));
     Ok(entries)
 }
 
@@ -1425,6 +1498,91 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn today() -> String {
+    let stamp = crate::storage::utc_stamp(crate::storage::now_ms());
+    format!("{}-{}-{}", &stamp[0..4], &stamp[4..6], &stamp[6..8])
+}
+
+/// Material to disclose, and the version the declaration names.
+fn proof_facts(state: &AppState, req: &ProofRequest) -> AppResult<(Vec<ProofAttribution>, String)> {
+    let (mut own, version) = {
+        let guard = lock(&state.main);
+        let project = guard.as_ref().ok_or_else(AppError::no_project)?;
+        let xml = project.text(DESCRIPTION_PATH);
+        let version = metadata::parse(xml.as_deref()).fields.iter().find(|f| f.name == "version").map(|f| f.value.trim().to_string()).unwrap_or_default();
+        (xml.map(|x| metadata::makers(&x)).unwrap_or_default(), version)
+    };
+    own.push(req.designer.trim().to_string());
+    let attributions = third_party(state, &own.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let version = Some(req.version.trim()).filter(|v| !v.is_empty()).map_or(version, str::to_string);
+    Ok((attributions, version))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineEntry {
+    /// Name in the archive.
+    pub name: String,
+    pub size: u64,
+    /// `declaration`, `sources`, `source`, `documents`, `supporting` or `image`.
+    pub kind: &'static str,
+    pub layers: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProofOutline {
+    pub entries: Vec<OutlineEntry>,
+    pub bytes: u64,
+    /// Text of the declaration as it would be sent; empty for the designer's own proof.
+    pub declaration: String,
+}
+
+/// What the archive would hold, without building it.
+fn outline(req: &ProofRequest, version: &str, date: &str, attributions: &[ProofAttribution], artwork: &[(&str, u64)]) -> ProofOutline {
+    let mut entries: Vec<OutlineEntry> = Vec::new();
+    let mut text = String::new();
+    if req.own_files {
+        let mut used = std::collections::HashSet::new();
+        for e in collect_extra(&req.extra_files, &req.exclude_extra) {
+            let kind = extra_folder(Path::new(&e.path));
+            entries.push(OutlineEntry { name: unique_name(&mut used, "", &e.rel), size: e.size, kind, layers: e.layers });
+        }
+    } else {
+        let layout = proof_layout(req, !attributions.is_empty(), &artwork.iter().map(|(p, _)| *p).collect::<Vec<_>>());
+        text = declaration(req, version, date, attributions, &layout.working());
+        entries.push(OutlineEntry { name: layout.declaration, size: text.len() as u64, kind: "declaration", layers: None });
+        if let Some(name) = layout.sources {
+            entries.push(OutlineEntry { name, size: sources_list(attributions).len() as u64, kind: "sources", layers: None });
+        }
+        for (name, section, e) in layout.extras {
+            // A photo inside a folder of working files is still a photo.
+            let kind = if e.source { "source" } else if section == "source" { extra_folder(Path::new(&e.path)) } else { section };
+            entries.push(OutlineEntry { name, size: e.size, kind, layers: e.layers });
+        }
+        entries.extend(layout.artwork.into_iter().zip(artwork).map(|(name, (_, size))| OutlineEntry { name, size: *size, kind: "image", layers: None }));
+    }
+    ProofOutline { bytes: entries.iter().map(|e| e.size).sum(), entries, declaration: text }
+}
+
+/// Lists what the proof of copyright would hold, so it can be looked over before it is sent.
+#[tauri::command]
+pub async fn designer_proof_outline(app: AppHandle, request: ProofRequest) -> AppResult<ProofOutline> {
+    blocking(app, move |state, _| {
+        let req = request;
+        let (attributions, version) = if req.own_files { (Vec::new(), String::new()) } else { proof_facts(state, &req)? };
+        let guard = lock(&state.main);
+        let project = guard.as_ref().ok_or_else(AppError::no_project)?;
+        let artwork: Vec<(&str, u64)> = if req.include_artwork && !req.own_files {
+            project.files.iter().filter(|(p, _)| is_art(p) && !req.exclude_artwork.contains(p)).map(|(p, b)| (p.as_str(), b.data.len() as u64)).collect()
+        } else {
+            Vec::new()
+        };
+        Ok(outline(&req, &version, &today(), &attributions, &artwork))
+    })
+    .await
+}
+
 /// Builds the proof-of-copyright ZIP the station asks for.
 #[tauri::command]
 pub async fn designer_proof_build(app: AppHandle, request: ProofRequest) -> AppResult<ProofResult> {
@@ -1449,30 +1607,18 @@ pub async fn designer_proof_build(app: AppHandle, request: ProofRequest) -> AppR
         if req.own_files {
             return build_own_proof(&req.extra_files, &req.exclude_extra, &output);
         }
-        let own = {
+        let (attributions, version) = proof_facts(state, &req)?;
+        let artwork = {
             let guard = lock(&state.main);
             let project = guard.as_ref().ok_or_else(AppError::no_project)?;
-            let meta = metadata::parse(project.text(DESCRIPTION_PATH).as_deref());
-            let field = |name: &str| meta.fields.iter().find(|f| f.name == name).map(|f| f.value.trim().to_string()).unwrap_or_default();
-            [field("designer"), field("author"), req.designer.trim().to_string()]
-        };
-        let attributions = third_party(state, &[&own[0], &own[1], &own[2]])?;
-        let (artwork, version) = {
-            let guard = lock(&state.main);
-            let project = guard.as_ref().ok_or_else(AppError::no_project)?;
-            let meta = metadata::parse(project.text(DESCRIPTION_PATH).as_deref());
-            let version = meta.fields.iter().find(|f| f.name == "version").map(|f| f.value.trim().to_string()).unwrap_or_default();
             let artwork: Vec<(String, Vec<u8>)> = if req.include_artwork {
                 project.files.iter().filter(|(p, _)| is_art(p) && !req.exclude_artwork.contains(p)).map(|(p, b)| (p.clone(), b.data.clone())).collect()
             } else {
                 Vec::new()
             };
-            (artwork, version)
+            artwork
         };
-
-        let stamp = crate::storage::utc_stamp(crate::storage::now_ms());
-        let date = format!("{}-{}-{}", &stamp[0..4], &stamp[4..6], &stamp[6..8]);
-        let entries = proof_entries(&req, &version, &date, &attributions, artwork)?;
+        let entries = proof_entries(&req, &version, &today(), &attributions, artwork)?;
 
         let write: Vec<WriteEntry> = entries.iter().map(|(p, d, c)| WriteEntry { path: p, data: d, compression: *c }).collect();
         let zip = archive::write_zip(Cursor::new(Vec::new()), &write, |_, _| {})?.into_inner();
@@ -1486,6 +1632,17 @@ pub async fn designer_proof_build(app: AppHandle, request: ProofRequest) -> AppR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sign_in_window_is_prepared_once_at_a_time() {
+        let first = Opening::start();
+        assert!(first.is_some());
+        assert!(Opening::start().is_none());
+        // The refused attempt has not let go of it for the first one.
+        assert!(Opening::start().is_none());
+        drop(first);
+        assert!(Opening::start().is_some());
+    }
 
     #[test]
     fn sign_in_state_cookie_is_scoped_to_the_station() {
@@ -1610,6 +1767,7 @@ mod tests {
             output: None,
             designer: "Jx".into(),
             title: "Vagabond".into(),
+            version: String::new(),
             include_artwork: true,
             exclude_artwork: Vec::new(),
             extra_files: Vec::new(),
@@ -1742,6 +1900,13 @@ mod tests {
         let text = String::from_utf8(entries[0].1.clone()).unwrap();
         assert!(text.contains("- Lockscreen.psd (with layers)\r\n- wip/Time.xcf (single layer)\r\n"));
 
+        // What is shown before sending is what gets built, name for name and byte for byte.
+        let shown = outline(&req, "1.0", "2026-11-27", &[], &[]);
+        assert_eq!(shown.declaration, text);
+        assert_eq!(shown.entries.iter().map(|e| (e.name.clone(), e.size)).collect::<Vec<_>>(), entries.iter().map(|e| (e.0.clone(), e.1.len() as u64)).collect::<Vec<_>>());
+        assert_eq!(shown.entries.iter().map(|e| e.kind).collect::<Vec<_>>(), ["declaration", "source", "documents", "source", "documents"]);
+        assert_eq!(shown.entries[1].layers, Some(5));
+
         // The sources list and the theme's images only appear when there are any.
         req.extra_files.clear();
         let art = vec![("wallpaper/bg.jpg".to_string(), b"jpg".to_vec())];
@@ -1750,5 +1915,8 @@ mod tests {
             names(&entries),
             ["Proof_Of_Copyright/Proof_Of_Copyright.txt", "Proof_Of_Copyright/SOURCES.txt", "Proof_Of_Copyright/theme images/wallpaper/bg.jpg"]
         );
+        let shown = outline(&req, "1.0", "2026-11-27", &[attribution("Sky", &["icons/a.png"])], &[("wallpaper/bg.jpg", 3)]);
+        assert_eq!(shown.entries.iter().map(|e| (e.name.clone(), e.size)).collect::<Vec<_>>(), entries.iter().map(|e| (e.0.clone(), e.1.len() as u64)).collect::<Vec<_>>());
+        assert_eq!(shown.entries.last().unwrap().kind, "image");
     }
 }

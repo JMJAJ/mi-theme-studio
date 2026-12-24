@@ -25,6 +25,7 @@ React UI ──invoke──▶ commands.rs ──▶ project / package / validat
 - `state/commands.ts` — command registry used by the menu bar, the command palette and keyboard shortcuts.
 - Layout: top bar + menus, navigator + explorer (left), tabbed workspace (center), inspector (right), dock (bottom), status bar. Panels are resizable with keyboard-accessible splitters; sizes persist in `localStorage`.
 - Text edits are kept as drafts until applied (Ctrl+Enter, Apply, or Save), so CodeMirror's own undo works inside the editor while package-level undo covers applied changes.
+- **Publishing**: `lib/publishReadiness.ts` turns what is known about a theme into checks and a score, and `lib/publishRecord.ts` keeps a theme's choices, reviews and reasons; both are plain functions with tests. `state/readiness.ts` gathers the facts and runs the fixes, `state/publishNotes.ts` stores the records in `localStorage` (`mts.publish.v1`, newest 60, found by store id, file or name), `state/publish.ts` is the flow itself. `prints.rs` hashes each part so the app can tell which parts changed since the previews were drawn or a version was sent. `designer.rs` lists the proof ZIP (`designer_proof_outline`) from the same entries it is built from.
 
 ## AI assistant
 

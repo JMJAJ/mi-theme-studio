@@ -8,7 +8,7 @@ use crate::store::{self, DownloadProgress, DownloadedTheme, StorePage, StoreQuer
 use crate::error::{AppError, AppResult};
 use crate::package::archive::{self, Limits, WriteEntry};
 use crate::package::blob::BlobRef;
-use crate::package::metadata::{self, FieldUpdate, MetadataView, DESCRIPTION_PATH};
+use crate::package::metadata::{self, FieldUpdate, LocalizedUpdate, MetadataView, DESCRIPTION_PATH};
 use crate::package::ninepatch::{self, NinePatch, NinePatchUpdate};
 use crate::package::paths;
 use crate::project::history::History;
@@ -124,7 +124,7 @@ pub async fn app_info(app: AppHandle) -> AppResult<AppInfo> {
             data_dir: state.paths.data.to_string_lossy().into_owned(),
             backups_dir: state.paths.backups_dir().to_string_lossy().into_owned(),
             screenshots_dir: state.paths.screenshots_dir().to_string_lossy().into_owned(),
-            recovery: storage::read_recovery(&state.paths).map(|(info, _)| info),
+            recovery: storage::read_unsaved(&state.paths).map(|(info, _)| info),
             settings: lock(&state.settings).clone(),
         })
     })
@@ -185,6 +185,23 @@ pub async fn recent_remove(app: AppHandle, path: String) -> AppResult<Settings> 
 
 // ----- project lifecycle ----------------------------------------------------
 
+/// Puts a project in place of the open one, or closes it. The caller has already asked
+/// about unsaved changes, so the recovery copy of the old one goes too.
+fn replace_main(state: &AppState, project: Option<Project>) {
+    // Held throughout: an autosave under way would bring the old copy back.
+    let mut last = lock(&state.last_autosave);
+    *lock(&state.main) = project;
+    *last = None;
+    storage::clear_recovery(&state.paths);
+}
+
+/// Drops the recovery copy of the open project, which stays open.
+fn forget_autosave(state: &AppState) {
+    let mut last = lock(&state.last_autosave);
+    *last = None;
+    storage::clear_recovery(&state.paths);
+}
+
 #[tauri::command]
 pub async fn project_new(app: AppHandle, title: String) -> AppResult<ProjectSnapshot> {
     blocking(app, move |state, _| {
@@ -195,8 +212,7 @@ pub async fn project_new(app: AppHandle, title: String) -> AppResult<ProjectSnap
         };
         let project = Project::new_empty(&title);
         let snap = snapshot(&project, "main");
-        *lock(&state.main) = Some(project);
-        *lock(&state.last_autosave) = None;
+        replace_main(state, Some(project));
         Ok(snap)
     })
     .await
@@ -214,8 +230,7 @@ pub async fn project_open(app: AppHandle, path: String) -> AppResult<ProjectSnap
             Limits::default(),
         )?;
         let snap = snapshot(&project, "main");
-        *lock(&state.main) = Some(project);
-        *lock(&state.last_autosave) = None;
+        replace_main(state, Some(project));
         let mut settings = lock(&state.settings);
         storage::push_recent(&mut settings, &path);
         let _ = storage::save_settings(&state.paths, &settings);
@@ -237,8 +252,7 @@ pub async fn project_snapshot(app: AppHandle) -> AppResult<Option<ProjectSnapsho
 #[tauri::command]
 pub async fn project_close(app: AppHandle) -> AppResult<()> {
     blocking(app, |state, _| {
-        *lock(&state.main) = None;
-        storage::clear_recovery(&state.paths);
+        replace_main(state, None);
         Ok(())
     })
     .await
@@ -935,12 +949,19 @@ pub async fn metadata_get(app: AppHandle, slot: Option<String>) -> AppResult<Met
 pub async fn metadata_update(
     app: AppHandle,
     fields: Vec<FieldUpdate>,
+    localized: Option<Vec<LocalizedUpdate>>,
     label: Option<String>,
 ) -> AppResult<ProjectSnapshot> {
     blocking(app, move |state, _| {
         with_main(state, |project| {
             let current = project.text(DESCRIPTION_PATH);
-            let updated = metadata::update(current.as_deref(), &fields)?;
+            // Texts per language that only repeated a field change with it; the ones asked for come last.
+            let mut texts = current.as_deref().map(|xml| metadata::copies_to_update(xml, &fields)).unwrap_or_default();
+            texts.extend(localized.unwrap_or_default());
+            let mut updated = metadata::update(current.as_deref(), &fields)?;
+            if !texts.is_empty() {
+                updated = metadata::update_localized(&updated, &texts)?;
+            }
             let label = label.unwrap_or_else(|| match fields.as_slice() {
                 [one] => format!("Edit {}", one.name),
                 _ => "Edit theme details".to_string(),
@@ -1153,7 +1174,7 @@ pub async fn project_save(
             Ok(snapshot(project, "main"))
         })?;
         if mode != SaveMode::Copy {
-            storage::clear_recovery(&state.paths);
+            forget_autosave(state);
             let mut settings = lock(&state.settings);
             storage::push_recent(&mut settings, &target);
             let _ = storage::save_settings(&state.paths, &settings);
@@ -1202,6 +1223,7 @@ pub async fn report_save(app: AppHandle, path: String) -> AppResult<()> {
 #[tauri::command]
 pub async fn autosave(app: AppHandle) -> AppResult<Option<RecoveryInfo>> {
     blocking(app, |state, _| {
+        let mut last = lock(&state.last_autosave);
         let (dirty, top) = {
             let guard = lock(&state.main);
             match guard.as_ref() {
@@ -1209,7 +1231,7 @@ pub async fn autosave(app: AppHandle) -> AppResult<Option<RecoveryInfo>> {
                 None => return Ok(None),
             }
         };
-        if !dirty || *lock(&state.last_autosave) == Some(top) {
+        if !dirty || *last == Some(top) {
             return Ok(None);
         }
         let built = build_package(state, None)?;
@@ -1223,8 +1245,18 @@ pub async fn autosave(app: AppHandle) -> AppResult<Option<RecoveryInfo>> {
             bytes: built.data.len() as u64,
         };
         storage::write_recovery(&state.paths, &info, &built.data)?;
-        *lock(&state.last_autosave) = Some(built.top);
+        *last = Some(built.top);
         Ok(Some(info))
+    })
+    .await
+}
+
+/// The user gave up the unsaved changes, but the project stays open for now.
+#[tauri::command]
+pub async fn autosave_discard(app: AppHandle) -> AppResult<()> {
+    blocking(app, |state, _| {
+        forget_autosave(state);
+        Ok(())
     })
     .await
 }
@@ -1232,7 +1264,7 @@ pub async fn autosave(app: AppHandle) -> AppResult<Option<RecoveryInfo>> {
 #[tauri::command]
 pub async fn recovery_restore(app: AppHandle) -> AppResult<ProjectSnapshot> {
     blocking(app, |state, _| {
-        let (info, file) = storage::read_recovery(&state.paths)
+        let (info, file) = storage::read_unsaved(&state.paths)
             .ok_or_else(|| AppError::not_found("No recovery copy is available."))?;
         let data = read_limited(&file, MAX_PACKAGE_BYTES, "The recovery copy")?;
         let mut project = Project::from_bytes(
@@ -1244,7 +1276,8 @@ pub async fn recovery_restore(app: AppHandle) -> AppResult<ProjectSnapshot> {
         // Restored work has not been saved to its package yet.
         project.history = History::new(false);
         let snap = snapshot(&project, "main");
-        *lock(&state.main) = Some(project);
+        replace_main(state, Some(project));
+        storage::adopt_unsaved(&state.paths, &file);
         Ok(snap)
     })
     .await
@@ -1253,7 +1286,9 @@ pub async fn recovery_restore(app: AppHandle) -> AppResult<ProjectSnapshot> {
 #[tauri::command]
 pub async fn recovery_discard(app: AppHandle) -> AppResult<()> {
     blocking(app, |state, _| {
-        storage::clear_recovery(&state.paths);
+        if let Some((_, file)) = storage::read_unsaved(&state.paths) {
+            storage::discard_unsaved(&file);
+        }
         Ok(())
     })
     .await
@@ -1588,8 +1623,7 @@ pub async fn adb_cached_theme_open(
         let all: Vec<String> = project.files.keys().cloned().collect();
         remember_origin(state, &project, origin, &all);
         let snap = snapshot(&project, "main");
-        *lock(&state.main) = Some(project);
-        *lock(&state.last_autosave) = None;
+        replace_main(state, Some(project));
         Ok(snap)
     })
     .await
@@ -2515,8 +2549,7 @@ pub async fn store_open_project(app: AppHandle, module_id: String) -> AppResult<
         let all: Vec<String> = project.files.keys().cloned().collect();
         remember_origin(state, &project, origin, &all);
         let snap = snapshot(&project, "main");
-        *lock(&state.main) = Some(project);
-        *lock(&state.last_autosave) = None;
+        replace_main(state, Some(project));
         Ok(snap)
     })
     .await

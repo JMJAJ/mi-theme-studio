@@ -129,7 +129,7 @@ function Overview() {
                 <PackageCheck />
                 {validation ? (validation.errors ? `${plural(validation.errors, 'problem')}` : validation.warnings ? plural(validation.warnings, 'warning') : 'Ready to export') : 'Check'}
               </button>
-              <button className="btn" onClick={openPreviews} title="Draw preview pictures for Theme Manager from this theme's home screen, lock screen, icons, system screens and Messages">
+              <button className="btn" onClick={() => openPreviews()} title="Draw preview pictures for Theme Manager from this theme's home screen, lock screen, icons, system screens and Messages">
                 <Images /> Generate previews
               </button>
               <TryOnButton className="btn" />
@@ -171,7 +171,7 @@ function Overview() {
             </div>
             <div className="part-grid">
               {missing.map((d) => (
-                <PartCard key={d.id} def={d} files={[]} previews={[]} onOpen={() => A.goTo('design', d.id)} onSwap={() => openSwap({ part: d.id })} onGenerate={d.id === 'previews' ? openPreviews : undefined} />
+                <PartCard key={d.id} def={d} files={[]} previews={[]} onOpen={() => A.goTo('design', d.id)} onSwap={() => openSwap({ part: d.id })} onGenerate={d.id === 'previews' ? () => openPreviews() : undefined} />
               ))}
             </div>
           </>

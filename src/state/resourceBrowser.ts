@@ -52,10 +52,13 @@ export function openStock(look: { app?: string; surface?: SurfaceId; query?: str
 
 // ---------- apps ----------
 
+/** Apps of last time that are still to be opened. */
+let waiting: string[] = [];
+
 const remember = () => {
   const { apps, missing } = useBrowser.getState();
   try {
-    localStorage.setItem(KEY, JSON.stringify([...apps.map((a) => a.info.path), ...missing.map((m) => m.path)]));
+    localStorage.setItem(KEY, JSON.stringify([...new Set([...apps.map((a) => a.info.path), ...missing.map((m) => m.path), ...waiting])]));
   } catch {
     /* the list is a convenience */
   }
@@ -84,13 +87,15 @@ let first = true;
 export async function reopenApps() {
   if (!first) return;
   first = false;
-  for (const path of remembered()) {
+  waiting = remembered();
+  for (const path of [...waiting]) {
     set({ reading: path });
     try {
       adopt(await api.stockOpen(path));
     } catch (error) {
       set((s) => ({ missing: [...s.missing, { path, error: errorMessage(error) }] }));
     }
+    waiting = waiting.filter((p) => p !== path);
   }
   set({ reading: null });
 }

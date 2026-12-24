@@ -1,21 +1,14 @@
 // "Is it ready?" in plain words, before export: what is fine, what will look
 // wrong or be refused, why, and a button that takes you to the fix.
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CircleCheck, CircleX } from 'lucide-react';
 import { api } from '../../lib/api';
 import { formatBytes, plural } from '../../lib/format';
 import type { MetadataView } from '../../lib/types';
 import * as A from '../../state/actions';
+import { CheckRows, type CheckRow } from './CheckRows';
 import { openPreviews } from './PreviewGenerator';
 import { formatVersion, useThemeCompatibility } from '../../state/compat';
 import { useStore } from '../../state/store';
-
-interface Check {
-  state: 'ok' | 'warn' | 'bad';
-  title: string;
-  why: string;
-  fix?: { label: string; run: () => void };
-}
 
 const field = (view: MetadataView | null, name: string) => view?.fields.find((f) => f.name === name && f.attributes.length === 0)?.value?.trim() || null;
 
@@ -31,7 +24,7 @@ export function ExportChecklist() {
   const compat = useThemeCompatibility();
   const has = (part: string) => project.files.some((f) => f.component === part);
   const parts = new Set(project.files.map((f) => f.component).filter((c) => !['other', 'previews'].includes(c)));
-  const checks: Check[] = [];
+  const checks: Omit<CheckRow, 'id'>[] = [];
 
   if (descRev === undefined) {
     checks.push({ state: 'bad', title: 'No theme details file', why: 'Every theme needs description.xml with its name; Theme Manager cannot list a package without it.', fix: { label: 'Add details', run: () => A.goTo('design', 'info') } });
@@ -53,7 +46,7 @@ export function ExportChecklist() {
   checks.push(
     has('previews')
       ? { state: 'ok', title: 'Has preview pictures', why: 'Theme Manager shows these as the theme’s cover and screenshots.' }
-      : { state: 'warn', title: 'No preview pictures', why: 'Without files in preview/ the theme has a blank cover in Theme Manager. It still applies.', fix: { label: 'Draw previews', run: openPreviews } },
+      : { state: 'warn', title: 'No preview pictures', why: 'Without files in preview/ the theme has a blank cover in Theme Manager. It still applies.', fix: { label: 'Draw previews', run: () => openPreviews({ draw: 'all' }) } },
   );
 
   if (!validation) {
@@ -92,22 +85,7 @@ export function ExportChecklist() {
         <h2>Ready to export?</h2>
         <span className={bad ? 'err' : warn ? 'warn' : 'ok'}>{bad ? `${plural(bad, 'thing')} to fix first` : warn ? `Yes, with ${plural(warn, 'note')}` : 'Yes, everything looks fine'}</span>
       </div>
-      <div className="surface checklist-list">
-        {checks.map((c) => (
-          <div key={c.title} className="checklist-row">
-            {c.state === 'ok' ? <CircleCheck className="ok" /> : c.state === 'warn' ? <AlertTriangle className="warn" /> : <CircleX className="err" />}
-            <div className="grow">
-              <div className="checklist-title">{c.title}</div>
-              <div className="muted">{c.why}</div>
-            </div>
-            {c.fix && (
-              <button className="btn btn-sm" onClick={c.fix.run}>
-                {c.fix.label}
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
+      <CheckRows rows={checks.map((c) => ({ ...c, id: c.title }))} />
     </div>
   );
 }

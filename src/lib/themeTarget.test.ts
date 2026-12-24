@@ -6,6 +6,7 @@ const view = (values: Record<string, string>): MetadataView => ({
   exists: true,
   root: 'MIUI-Theme',
   error: null,
+  localized: [],
   fields: Object.entries(values).map(([name, value]) => ({ name, value, attributes: [], complex: false })),
 });
 const os3 = THEME_TARGETS[0];

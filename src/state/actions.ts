@@ -5,7 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { api, errorCode, errorMessage, newOpId, resourceUrl } from '../lib/api';
 import { fileName, joinPath, parentOf, partPaths, validateName } from '../lib/paths';
-import type { AdbLogEntry, CompositionRequest, ConflictPolicy, DownloadedTheme, IconPackStyle, LookChoice, MediaTarget, ExportProgress, NinePatchUpdate, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
+import type { AdbLogEntry, CompositionRequest, ConflictPolicy, DownloadedTheme, IconPackStyle, LocalizedText, LookChoice, MediaTarget, ExportProgress, NinePatchUpdate, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
 import { formatBytes, plural } from '../lib/format';
 import { forgetPicks, saveColors } from './colors';
 import { useMirrorStream } from './mirrorStream';
@@ -265,7 +265,10 @@ function pathMapping(before: string[], after: string[]): Map<string, string> {
 // ---------------------------------------------------------------------------
 // project lifecycle
 
-/** Returns true when it is OK to replace/close the current project. */
+/**
+ * Returns true when it is OK to replace/close the current project. Edits the user gives up
+ * stay until that happens: the next step can still be cancelled, or fail.
+ */
 export async function ensureCanDiscard(action: string): Promise<boolean> {
   const state = getState();
   if (!state.project || !hasUnsavedWork(state)) return true;
@@ -280,12 +283,11 @@ export async function ensureCanDiscard(action: string): Promise<boolean> {
   });
   if (choice === 'cancel') return false;
   if (choice === 'save') return (await save()) !== undefined;
-  setState({ drafts: {}, colorEdits: {} });
   return true;
 }
 
 function resetWorkspace(snapshot: ProjectSnapshot) {
-  setState({ tabs: [], activeTab: null, drafts: {}, colorEdits: {}, selection: [], selectionAnchor: null, expanded: new Set(), validation: null });
+  setState({ tabs: [], activeTab: null, drafts: {}, colorEdits: {}, selection: [], selectionAnchor: null, expanded: new Set(), validation: null, lastAutosave: null });
   forgetPicks();
   applySnapshot(snapshot);
   openSingleton('dashboard');
@@ -351,7 +353,7 @@ export async function closeProject() {
 
 export async function refreshSettings() {
   const info = await api.appInfo().catch(() => null);
-  if (info) setState({ appInfo: info, settings: info.settings });
+  if (info) setState({ appInfo: info, settings: info.settings, recoveryOffer: info.recovery });
 }
 
 export async function removeRecent(path: string) {
@@ -796,8 +798,8 @@ export async function applyDraft(path: string): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // metadata
 
-export async function updateMetadata(fields: { name: string; value: string }[], label?: string) {
-  const snapshot = await guard('Theme details', () => api.metadataUpdate(fields, label));
+export async function updateMetadata(fields: { name: string; value: string }[], label?: string, localized?: LocalizedText[]) {
+  const snapshot = await guard('Theme details', () => api.metadataUpdate(fields, label, localized));
   if (snapshot) applySnapshot(snapshot);
   return !!snapshot;
 }
@@ -2076,7 +2078,8 @@ export async function autosaveTick() {
 export async function restoreRecovery() {
   if (!(await ensureCanDiscard('restore the recovery copy'))) return;
   const snapshot = await guard('Restore', () => api.recoveryRestore(), 'Restoring…');
-  setState({ recoveryOffer: null });
+  // An older copy may be waiting behind this one.
+  await refreshSettings();
   if (snapshot) {
     resetWorkspace(snapshot);
     toast('success', `Restored unsaved work for “${snapshot.title}”. Save to keep it.`);
@@ -2085,5 +2088,5 @@ export async function restoreRecovery() {
 
 export async function discardRecovery() {
   await guard('Discard recovery', () => api.recoveryDiscard());
-  setState({ recoveryOffer: null });
+  await refreshSettings();
 }

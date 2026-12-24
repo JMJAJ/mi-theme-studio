@@ -13,6 +13,37 @@ const said = (v: { log: readonly { kind: string; text: string }[] }, kind: strin
 
 const button = (commands: string, action = 'up', at = 'x="100" y="100" w="200" h="100"') => `<Button ${at}><Triggers><Trigger action="${action}">${commands}</Trigger></Triggers></Button>`;
 
+describe('commands without an end', () => {
+  const woken = (commands: string, more = '') => start(`${more}<ExternalCommands><Trigger action="resume">${commands}</Trigger></ExternalCommands>`);
+  const count = '<VariableCommand name="n" expression="#n+1"/>';
+
+  it('stops a function that calls itself, and goes on with the rest', () => {
+    const v = woken('<FunctionCommand target="f"/><VariableCommand name="after" expression="1"/>', '<Function name="f"><FunctionCommand target="f"/><FunctionCommand target="f"/></Function>').view(100);
+    expect(v.vars.get('after')).toBe(1);
+    expect(said(v, 'note')).toEqual([expect.stringContaining('FunctionCommand f repeats too often or calls itself')]);
+  });
+
+  it('stops loops inside loops, also empty ones', () => {
+    const loop = (inside: string) => `<LoopCommand begin="0" end="999" indexName="i">${inside}</LoopCommand>`;
+    for (const inside of [count, '']) expect(said(woken(loop(loop(loop(inside)))).view(100), 'note')).toHaveLength(1);
+  });
+
+  it('leaves one that runs every frame out after the first time', () => {
+    const loop = `<LoopCommand begin="0" end="999"><LoopCommand begin="0" end="999">${count}</LoopCommand></LoopCommand>`;
+    const run = start(`<Var name="spin" threshold="1"><VariableAnimation><AniFrame value="0" time="0"/><AniFrame value="9000" time="9000"/></VariableAnimation><Trigger>${loop}</Trigger></Var>`);
+    const early = Number(run.view(500).vars.get('n'));
+    expect(early).toBeGreaterThan(1000);
+    expect(run.view(8000).vars.get('n')).toBe(early);
+  });
+
+  it('runs long loops and deep calls that do end', () => {
+    const loops = woken(`<LoopCommand begin="1" end="150"><LoopCommand begin="1" end="150">${count}</LoopCommand></LoopCommand>`).view(100);
+    expect([loops.vars.get('n'), said(loops, 'note')]).toEqual([22_500, []]);
+    const calls = woken('<FunctionCommand target="f"/>', `<Function name="f">${count}<FunctionCommand target="f" condition="lt(#n,150)"/></Function>`).view(100);
+    expect([calls.vars.get('n'), said(calls, 'note')]).toEqual([150, []]);
+  });
+});
+
 describe('taps', () => {
   const flip = '<VariableCommand name="page" expression="1-#page"/>';
 

@@ -19,6 +19,7 @@ const ITEMS: { area: string; items: [Status, string, string?][] }[] = [
       ['done', 'Icon packs, icon coverage and the look of apps without an icon', 'The preview follows the phone’s own drawing steps; sizes can differ by a few percent between phones.'],
       ['partial', 'MAML runtime preview for lock screens, clocks and widgets', 'Touches, commands, animations and phone states run here. An approximation of the phone, not its own engine.'],
       ['done', 'Nine-patch editor'],
+      ['partial', 'Publishing to Xiaomi Themes', 'Readiness check, proof of copyright, review reasons and change logs are here. Whether a theme is accepted is up to Xiaomi’s reviewers.'],
       ['done', 'Round-trip checks against MIUI/HyperOS sample packages'],
     ],
   },

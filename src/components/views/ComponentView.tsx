@@ -214,7 +214,7 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
           </select>
         )}
         {componentId === 'previews' && (
-          <button className="btn btn-sm" onClick={openPreviews} title="Draw the pictures Theme Manager shows from this theme's own screens">
+          <button className="btn btn-sm" onClick={() => openPreviews()} title="Draw the pictures Theme Manager shows from this theme's own screens">
             <Images /> Draw from this theme…
           </button>
         )}
@@ -254,7 +254,7 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
             {!files.length && (
               <div className="empty-actions">
                 {componentId === 'previews' && (
-                  <button className="btn btn-primary" onClick={openPreviews}>
+                  <button className="btn btn-primary" onClick={() => openPreviews()}>
                     <Images /> Draw from this theme
                   </button>
                 )}

@@ -30,7 +30,7 @@ import { CommandPalette } from './components/dialogs/CommandPalette';
 import { ContextMenuHost } from './components/common/Menu';
 import { Splitter } from './components/common/Splitter';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { getState, hasPendingEdits, hasUnsavedWork, updateLayout, useStore, choiceDialog, log, toast } from './state/store';
+import { getState, hasPendingEdits, updateLayout, useStore, choiceDialog, log, toast } from './state/store';
 import { COMMANDS, isEnabled, targetFolder } from './state/commands';
 import { matches, isTextTarget } from './lib/shortcuts';
 import { api, type DesignerStatus, type DesignerUploadProgress } from './lib/api';
@@ -214,12 +214,20 @@ function useDesignerSession() {
     let disposed = false;
     const unlisteners: (() => void)[] = [];
     const keep = (p: Promise<() => void>) => p.then((fn) => (disposed ? fn() : unlisteners.push(fn))).catch(() => undefined);
+    const adopt = (designer: DesignerStatus) => {
+      const before = useStore.getState().designer?.message;
+      useStore.setState({ designer });
+      onDesignerSession(designer.signedIn);
+      // Why signing in did not work, said once.
+      if (designer.message && designer.message !== before) toast('warning', designer.message);
+    };
     api.designerStatus().then((designer) => useStore.setState({ designer })).catch(() => undefined);
-    keep(listen<DesignerStatus>('designer-session', (event) => {
-      useStore.setState({ designer: event.payload });
-      onDesignerSession(event.payload.signedIn);
+    keep(listen<DesignerStatus>('designer-session', (event) => adopt(event.payload)));
+    keep(listen('designer-login-closed', () => {
+      usePublish.setState({ signingIn: false });
+      // They may have registered as a designer in that window.
+      if (useStore.getState().designer?.unregistered) api.designerStatus().then(adopt).catch(() => undefined);
     }));
-    keep(listen('designer-login-closed', () => usePublish.setState({ signingIn: false })));
     keep(listen<DesignerUploadProgress>('designer-upload', (event) => usePublish.setState({ progress: event.payload })));
     return () => {
       disposed = true;
@@ -250,12 +258,10 @@ function useCloseGuard() {
     const win = getCurrentWindow();
     win
       .onCloseRequested(async (event) => {
-        if (!hasUnsavedWork()) return;
-        event.preventDefault();
-        if (await A.ensureCanDiscard('quit')) {
-          await api.projectClose().catch(() => undefined);
-          await win.destroy();
-        }
+        // The window closes after this unless it is prevented.
+        if (!(await A.ensureCanDiscard('quit'))) return event.preventDefault();
+        // Saved or given up: no copy to offer at the next start.
+        await api.projectClose().catch(() => undefined);
       })
       .then((fn) => {
         // Gone again before it was ready: a second listener would do everything twice.
@@ -370,7 +376,11 @@ export function App() {
     started.current = true;
     void A.init().then(async () => {
       const launched = await api.launchPackageTake().catch(() => null);
-      if (launched) await A.openPackage(launched);
+      if (!launched) return;
+      await A.openPackage(launched);
+      // The start screen offers this, but it was skipped.
+      const { project, recoveryOffer } = getState();
+      if (project && recoveryOffer) toast('info', `Unsaved work on “${recoveryOffer.name}” was kept from a session that ended without saving. You can also restore it on the start screen, after closing this theme.`, undefined, [{ label: 'Restore', run: () => void A.restoreRecovery() }]);
     });
     startUpdateChecks();
   }, []);

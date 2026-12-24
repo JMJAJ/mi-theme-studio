@@ -343,16 +343,8 @@ impl Project {
     }
 
     pub fn title(&self) -> String {
-        let xml = self.text(metadata::DESCRIPTION_PATH);
-        if let Some(localized) = xml.as_deref().and_then(|x| metadata::localized_value(x, "titles", "title", &["en_US", "en"])) {
-            return localized;
-        }
-        let view = metadata::parse(xml.as_deref());
-        view.fields
-            .iter()
-            .find(|f| f.name == "title" && f.attributes.is_empty())
-            .map(|f| f.value.clone())
-            .filter(|v| !v.is_empty())
+        self.text(metadata::DESCRIPTION_PATH)
+            .and_then(|xml| metadata::shown_text(&xml, "title"))
             .unwrap_or_else(|| {
                 self.name
                     .trim_end_matches(".mtz")

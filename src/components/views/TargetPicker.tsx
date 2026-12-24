@@ -34,7 +34,7 @@ export function TargetPicker() {
   };
 
   return (
-    <div className="section">
+    <div className="section" id="theme-target-section">
       <div className="field">
         <label htmlFor="theme-target">Made for</label>
         <select id="theme-target" className="select" style={{ maxWidth: 320 }} value={current?.uiVersion ?? ''} disabled={busy} onChange={(e) => void pick(e.target.value)}>

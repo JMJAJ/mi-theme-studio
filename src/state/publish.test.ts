@@ -81,12 +81,25 @@ describe('publish flow helpers', () => {
     expect(artworkIncluded({ ...s, extraEntries: [psd], includeArtwork: true })).toBe(true);
   });
 
-  it('spots working files a reviewer cannot check', async () => {
-    const { sourceProblems } = await import('./publish');
-    const file = (rel: string, layers: number | null, source = true) => ({ path: `/a/${rel}`, rel, size: 1, root: `/a/${rel}`, source, layers });
-    expect(sourceProblems([])).toEqual({ flat: [], noPsd: false });
-    expect(sourceProblems([file('a.xcf', 9), file('b.fig', null)])).toEqual({ flat: [], noPsd: true });
-    expect(sourceProblems([file('a.xcf', 9), file('a.psd', 9)])).toEqual({ flat: [], noPsd: false });
-    expect(sourceProblems([file('a.PSD', 1), file('b.jpg', null, false)])).toEqual({ flat: ['a.PSD'], noPsd: false });
+  it('fills in the store details without undoing what was typed', async () => {
+    const { detailsFrom, fillForm } = await import('./publish');
+    const info = { title: 'A name far longer than the station takes', designer: '', author: 'Jx', version: '', description: 'Lanterns', keywords: '', artworkFiles: 0, artworkBytes: 0, artwork: [], attributions: [] };
+    const details = detailsFrom(info, 'nick');
+    expect(details).toEqual({ productName: 'A name far longer', versionName: '1.0', designerName: 'Jx', authorName: 'Jx', description: 'Lanterns' });
+    const empty = { productName: '', versionName: '', designerName: '', authorName: '', description: '', talkToUs: '', changeLog: '' };
+    const first = fillForm(empty, {}, details);
+    expect(first.form.productName).toBe('A name far longer');
+    // The theme was renamed, and the description was typed over here.
+    const next = fillForm({ ...first.form, description: 'Mine' }, first.auto, { ...details, productName: 'Tide', description: 'Other' });
+    expect(next.form).toMatchObject({ productName: 'Tide', description: 'Mine' });
+  });
+
+  it('finds the published theme by what was sent before, then by name', async () => {
+    const { existingEntry } = await import('./publish');
+    const row = (productId: string, productName: string) => ({ productId, productName }) as Parameters<typeof existingEntry>[0][number];
+    const rows = [row('1', 'Lantern Tide'), row('2', 'Vagabond')];
+    expect(existingEntry(rows, '2', 'Lantern Tide')?.productId).toBe('2');
+    expect(existingEntry(rows, null, ' lantern tide ')?.productId).toBe('1');
+    expect(existingEntry(rows, 'gone', 'Something else')).toBeUndefined();
   });
 });

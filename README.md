@@ -61,7 +61,7 @@ Everything runs locally. Packages are edited in memory, saves are atomic and bac
 - **Lock screens and clock widgets from scratch**: ready layouts to start from, your own pictures dropped where you want them, motion without code (float, sway, twinkle, rise and more), and falling petals, snow or lanterns.
 - **Colours**: every system and app colour of the theme with its light and dark value side by side. Change one and see it on the phone preview at once, change a main colour everywhere it is used, find colours without a dark value or text that is hard to read, and let the app suggest the missing dark values.
 - **Stock resources**: open an app of your phone (its `.apk`, an unpacked folder, or read from a connected phone) and search every colour, size and picture it has by name, by screen or by colour value. Each one is shown next to your theme's version in light and dark mode, with the layouts and styles that use it. Change it from there, or copy HyperOS's picture as a start: copies are recorded as the source in the proof of copyright. It also lists names in your theme that this version of the app no longer has. No apps come with the editor.
-- `description.xml` form editor that preserves comments, field order and unknown fields.
+- `description.xml` form editor that preserves comments, field order and unknown fields, with a title and description of its own for every language you add.
 - Undo and redo for every change, with a clickable history and a recovery copy of unsaved work.
 - **Theme Mixer**: see the lock screens and icons of several themes side by side, click the ones you want, swap any single app's icon, and check the outcome on a phone before applying it as one undoable, attributed change.
 
@@ -126,6 +126,14 @@ Rooted phones apply every part, whatever the Theme Manager version. If you test 
 - Validation for XML syntax, image header and extension mismatches, empty files, case collisions, missing MAML image references, component layout and metadata.
 - Byte-preserving export: untouched component archives are written back exactly, edited ones are rebuilt, and every save is re-read and verified.
 - Markdown package report covering metadata, components, problems and reused resources.
+
+### Publish to Xiaomi Themes
+
+- **Ready to publish?** A score with everything that is still open before you send a theme: broken files, missing or outdated preview pictures, leftover working files, parts phones may not know, store details that are missing or too long, a name you already used, and what the proof of copyright lacks. Each point has a button that leads to the fix. It counts what the app can check; Xiaomi's reviewers decide.
+- **Proof of copyright you can look through**: every file you add is marked with how many layers it has, you can search and tick them, and *What will be sent* lists the whole ZIP and the declaration before it goes out.
+- **Notes that stay with the theme**: store details, tags, proof files and the reasons of a rejected review are kept on this computer, also after a restart. Reasons can be ticked off one by one, or typed in if you published on the website.
+- **New versions**: the change log can be started from the parts that differ from the version you sent last, or from an older `.mtz`.
+- Everything except sending can be done without signing in.
 
 Checks are structural. A clean report does not guarantee that a package installs on a particular device.
 

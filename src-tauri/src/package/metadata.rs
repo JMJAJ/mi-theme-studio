@@ -11,6 +11,7 @@ use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 pub const DESCRIPTION_PATH: &str = "description.xml";
 pub const ROOT_NAME: &str = "MIUI-Theme";
@@ -52,6 +53,8 @@ pub struct MetadataView {
     pub exists: bool,
     pub root: String,
     pub fields: Vec<MetadataField>,
+    /// Titles, names and descriptions given per language.
+    pub localized: Vec<LocalizedText>,
     pub error: Option<String>,
 }
 
@@ -72,67 +75,284 @@ pub fn default_plugin_config_xml() -> String {
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<PluginConfig>\n</PluginConfig>\n".to_string()
 }
 
-/// Text of a localized entry such as `<titles><title locale="en_US">…`.
-/// `locales` are tried in order; a locale prefix (`en`) also matches `en_US`.
-pub fn localized_value(xml: &str, group: &str, item: &str, locales: &[&str]) -> Option<String> {
-    let (xml, _) = strip_bom(xml);
+/// Theme details that can be given per language, as `<group><item locale="en_US">…`.
+/// Themes made with Xiaomi's editor keep the texts phones show here; the plain field
+/// next to them is a copy, or empty.
+pub const LOCALIZED: &[(&str, &str)] = &[("titles", "title"), ("designers", "designer"), ("authors", "author"), ("descriptions", "description")];
+
+/// The languages looked at first when one text stands for the whole theme.
+const SHOWN_LOCALES: &[&str] = &["en_US", "en"];
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalizedText {
+    /// The plain field it translates: `title`, `designer`, `author` or `description`.
+    pub field: String,
+    pub locale: String,
+    pub value: String,
+}
+
+/// One `<title locale="…">` and where it sits in the document.
+struct LocalizedItem {
+    field: &'static str,
+    locale: String,
+    value: String,
+    span: Range<usize>,
+    /// Between the tags; empty for `<title locale="…"/>`.
+    inner: Range<usize>,
+    /// Written as `<title …/>`.
+    closed: bool,
+}
+
+/// A `<titles>` element.
+struct LocalizedGroup {
+    field: &'static str,
+    span: Range<usize>,
+    /// Start of `</titles>`; `None` for `<titles/>`.
+    close: Option<usize>,
+}
+
+#[derive(Default)]
+struct LocalizedMap {
+    items: Vec<LocalizedItem>,
+    groups: Vec<LocalizedGroup>,
+    /// Start of the root's closing tag.
+    root_close: Option<usize>,
+}
+
+/// Finds the localized texts of a well-formed document (without a byte order mark).
+fn map_localized(xml: &str) -> LocalizedMap {
     let mut reader = Reader::from_str(xml);
+    let mut map = LocalizedMap::default();
     let mut depth = 0usize;
-    let mut in_group = false;
-    let mut current: Option<(String, String)> = None;
-    let mut found: Vec<(String, String)> = Vec::new();
+    let mut group: Option<LocalizedGroup> = None;
+    let mut item: Option<LocalizedItem> = None;
+    let locale_of = |start: &BytesStart| {
+        attributes_of(start).into_iter().find(|(k, _)| k == "locale" || k == "xml:lang").map(|(_, v)| v.trim().to_string()).unwrap_or_default()
+    };
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(start)) => {
+        let from = reader.buffer_position() as usize;
+        let Ok(event) = reader.read_event() else { break };
+        let to = reader.buffer_position() as usize;
+        match event {
+            Event::Start(start) => {
                 depth += 1;
                 let name = name_of(&start);
-                if depth == 2 && name == group {
-                    in_group = true;
-                } else if depth == 3 && in_group && name == item {
-                    let locale = attributes_of(&start)
-                        .into_iter()
-                        .find(|(k, _)| k == "locale" || k == "xml:lang")
-                        .map(|(_, v)| v)
-                        .unwrap_or_default();
-                    current = Some((locale, String::new()));
-                }
-            }
-            Ok(Event::Text(text)) => {
-                if let Some((_, value)) = current.as_mut() {
-                    value.push_str(&text.xml10_content());
-                }
-            }
-            Ok(Event::CData(data)) => {
-                if let Some((_, value)) = current.as_mut() {
-                    let data: &str = &data;
-                    value.push_str(data);
-                }
-            }
-            Ok(Event::End(_)) => {
-                if depth == 3 {
-                    if let Some((locale, value)) = current.take() {
-                        found.push((locale, value.trim().to_string()));
+                if depth == 2 {
+                    group = LOCALIZED.iter().find(|(g, _)| *g == name).map(|(_, field)| LocalizedGroup { field, span: from..to, close: None });
+                } else if let (3, Some(g)) = (depth, &group) {
+                    if g.field == name {
+                        item = Some(LocalizedItem { field: g.field, locale: locale_of(&start), value: String::new(), span: from..to, inner: to..to, closed: false });
                     }
                 }
-                if depth == 2 {
-                    in_group = false;
+            }
+            Event::Empty(start) => {
+                let name = name_of(&start);
+                if depth == 1 {
+                    if let Some((_, field)) = LOCALIZED.iter().find(|(g, _)| *g == name) {
+                        map.groups.push(LocalizedGroup { field, span: from..to, close: None });
+                    }
+                } else if let (2, Some(g)) = (depth, &group) {
+                    if g.field == name {
+                        map.items.push(LocalizedItem { field: g.field, locale: locale_of(&start), value: String::new(), span: from..to, inner: to..to, closed: true });
+                    }
+                }
+            }
+            Event::Text(text) => {
+                if let Some(item) = item.as_mut() {
+                    item.value.push_str(&text.xml10_content());
+                }
+            }
+            Event::CData(data) => {
+                if let Some(item) = item.as_mut() {
+                    let data: &str = &data;
+                    item.value.push_str(data);
+                }
+            }
+            Event::GeneralRef(reference) => {
+                if let Some(item) = item.as_mut() {
+                    let name: &str = &reference;
+                    let entity = format!("&{name};");
+                    item.value.push_str(&quick_xml::escape::unescape(&entity).map(|v| v.into_owned()).unwrap_or(entity));
+                }
+            }
+            Event::End(_) => {
+                match depth {
+                    1 => map.root_close = Some(from),
+                    2 => {
+                        if let Some(mut g) = group.take() {
+                            g.span.end = to;
+                            g.close = Some(from);
+                            map.groups.push(g);
+                        }
+                    }
+                    3 => {
+                        if let Some(mut i) = item.take() {
+                            i.inner.end = from;
+                            i.span.end = to;
+                            i.value = i.value.trim().to_string();
+                            map.items.push(i);
+                        }
+                    }
+                    _ => {}
                 }
                 depth = depth.saturating_sub(1);
             }
-            Ok(Event::Eof) | Err(_) => break,
-            Ok(_) => {}
+            Event::Eof => break,
+            _ => {}
         }
     }
-    for wanted in locales {
-        let hit = found
-            .iter()
-            .find(|(l, v)| !v.is_empty() && l.eq_ignore_ascii_case(wanted))
-            .or_else(|| found.iter().find(|(l, v)| !v.is_empty() && l.to_ascii_lowercase().starts_with(&wanted.to_ascii_lowercase())));
-        if let Some((_, v)) = hit {
-            return Some(v.clone());
+    map
+}
+
+/// Every localized title, designer, author and description, in document order.
+pub fn localized(xml: &str) -> Vec<LocalizedText> {
+    map_localized(strip_bom(xml).0)
+        .items
+        .into_iter()
+        .map(|i| LocalizedText { field: i.field.to_string(), locale: i.locale, value: i.value })
+        .collect()
+}
+
+/// Text of a localized field, trying `locales` in order; a locale prefix (`en`) also
+/// matches `en_US`.
+fn pick_locale<'a>(texts: &'a [LocalizedText], field: &str, locales: &[&str]) -> Option<&'a str> {
+    let filled = || texts.iter().filter(|t| t.field == field && !t.value.is_empty());
+    locales.iter().find_map(|wanted| {
+        filled()
+            .find(|t| t.locale.eq_ignore_ascii_case(wanted))
+            .or_else(|| filled().find(|t| t.locale.to_ascii_lowercase().starts_with(&wanted.to_ascii_lowercase())))
+            .map(|t| t.value.as_str())
+    })
+}
+
+/// What an English phone shows for a field: its English text, else the plain one, else
+/// whichever language the theme has.
+pub fn shown_text(xml: &str, field: &str) -> Option<String> {
+    let texts = localized(xml);
+    if let Some(text) = pick_locale(&texts, field, SHOWN_LOCALES) {
+        return Some(text.to_string());
+    }
+    parse(Some(xml))
+        .fields
+        .iter()
+        .find(|f| f.name == field && f.attributes.is_empty())
+        .map(|f| f.value.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| texts.iter().find(|t| t.field == field && !t.value.is_empty()).map(|t| t.value.clone()))
+}
+
+/// Everyone the theme names as its designer or author, in any language.
+pub fn makers(xml: &str) -> Vec<String> {
+    let mut names: Vec<String> = parse(Some(xml)).fields.iter().filter(|f| f.name == "designer" || f.name == "author").map(|f| f.value.trim().to_string()).collect();
+    names.extend(localized(xml).into_iter().filter(|t| t.field == "designer" || t.field == "author").map(|t| t.value));
+    names.retain(|n| !n.is_empty());
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocalizedUpdate {
+    pub field: String,
+    pub locale: String,
+    /// Empty removes the text, so phones in that language use the plain field.
+    pub value: String,
+}
+
+/// `en_US`, `zh_CN`, `sr_Latn_RS`, `en`: what `locale` attributes hold.
+fn is_locale(text: &str) -> bool {
+    let mut parts = text.split('_');
+    parts.next().is_some_and(|l| (2..=3).contains(&l.len()) && l.chars().all(|c| c.is_ascii_lowercase()))
+        && parts.all(|p| (2..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Sets or removes localized texts. Everything else in the document stays as it was, byte
+/// for byte; missing groups are added before the end of the root element.
+pub fn update_localized(xml: &str, updates: &[LocalizedUpdate]) -> AppResult<String> {
+    check_well_formed(xml).map_err(|e| AppError::invalid(format!("description.xml is not valid XML: {e}")))?;
+    let (body, had_bom) = strip_bom(xml);
+    let mut out = body.to_string();
+    for change in updates {
+        let Some((group_name, field)) = LOCALIZED.iter().find(|(_, f)| *f == change.field) else {
+            return Err(AppError::invalid(format!("`{}` has no version per language.", change.field)));
+        };
+        if !is_locale(&change.locale) {
+            return Err(AppError::invalid(format!("`{}` is not a language such as en_US.", change.locale)));
+        }
+        let value = change.value.trim();
+        let map = map_localized(&out);
+        let newline = if out.contains("\r\n") { "\r\n" } else { "\n" };
+        let existing: Vec<&LocalizedItem> = map.items.iter().filter(|i| i.field == *field && i.locale.eq_ignore_ascii_case(&change.locale)).collect();
+        let element = format!("<{field} locale=\"{}\">{}</{field}>", change.locale, escape(value));
+        if value.is_empty() {
+            for item in existing.iter().rev() {
+                // The line break in front goes with it.
+                let line = out[..item.span.start].trim_end().len();
+                out.replace_range(line..item.span.end, "");
+            }
+            // An empty group says nothing.
+            let map = map_localized(&out);
+            if let Some(group) = map.groups.iter().find(|g| g.field == *field && g.close.is_none_or(|c| out[..c].trim_end().ends_with(&format!("<{group_name}>")))) {
+                if !map.items.iter().any(|i| i.field == *field) && !existing.is_empty() {
+                    let line = out[..group.span.start].trim_end().len();
+                    out.replace_range(line..group.span.end, "");
+                }
+            }
+        } else if let Some(item) = existing.first() {
+            if item.value == value {
+                continue;
+            }
+            if item.closed {
+                out.replace_range(item.span.clone(), &element);
+            } else {
+                out.replace_range(item.inner.clone(), &escape(value));
+            }
+        } else if let Some(group) = map.groups.iter().find(|g| g.field == *field) {
+            match group.close {
+                Some(close) => {
+                    let at = out[..close].trim_end().len();
+                    let tail = if at == close { newline } else { "" };
+                    out.insert_str(at, &format!("{newline}{element}{tail}"));
+                }
+                None => out.replace_range(group.span.clone(), &format!("<{group_name}>{newline}{element}{newline}</{group_name}>")),
+            }
+        } else {
+            let Some(close) = map.root_close else {
+                return Err(AppError::invalid("description.xml has an empty root element. Fill in the title first."));
+            };
+            let at = out[..close].trim_end().len();
+            let tail = if at == close { newline } else { "" };
+            out.insert_str(at, &format!("{newline}<{group_name}>{newline}{element}{newline}</{group_name}>{tail}"));
         }
     }
-    None
+    if had_bom {
+        out.insert(0, '\u{feff}');
+    }
+    check_well_formed(&out).map_err(|e| AppError::new("xml", format!("Internal error rewriting XML: {e}")))?;
+    Ok(out)
+}
+
+/// The localized texts that were copies of a plain field about to change, so they change
+/// with it. Without this a renamed theme keeps its old name on every phone whose language
+/// it lists.
+pub fn copies_to_update(xml: &str, updates: &[FieldUpdate]) -> Vec<LocalizedUpdate> {
+    let view = parse(Some(xml));
+    let texts = localized(xml);
+    let mut out = Vec::new();
+    for change in updates {
+        let Some(before) = view.fields.iter().find(|f| f.name == change.name && f.attributes.is_empty() && !f.complex).map(|f| f.value.trim()) else { continue };
+        if before.is_empty() || before == change.value.trim() {
+            continue;
+        }
+        out.extend(
+            texts
+                .iter()
+                .filter(|t| t.field == change.name && t.value == before && is_locale(&t.locale))
+                .map(|t| LocalizedUpdate { field: t.field.clone(), locale: t.locale.clone(), value: change.value.clone() }),
+        );
+    }
+    out
 }
 
 fn strip_bom(xml: &str) -> (&str, bool) {
@@ -212,6 +432,7 @@ pub fn parse(xml: Option<&str>) -> MetadataView {
             exists: false,
             root: String::new(),
             fields: Vec::new(),
+            localized: Vec::new(),
             error: None,
         };
     };
@@ -220,6 +441,7 @@ pub fn parse(xml: Option<&str>) -> MetadataView {
             exists: true,
             root: String::new(),
             fields: Vec::new(),
+            localized: Vec::new(),
             error: Some(error),
         };
     }
@@ -304,6 +526,7 @@ pub fn parse(xml: Option<&str>) -> MetadataView {
                     exists: true,
                     root,
                     fields,
+                    localized: Vec::new(),
                     error: Some(error.to_string()),
                 };
             }
@@ -313,6 +536,7 @@ pub fn parse(xml: Option<&str>) -> MetadataView {
         exists: true,
         root,
         fields,
+        localized: localized(xml),
         error: None,
     }
 }
@@ -537,10 +761,83 @@ mod tests {
         let view = parse(Some(xml));
         assert!(is_known_root(&view.root));
         assert_eq!(view.fields.iter().find(|f| f.name == "title").unwrap().value, "7");
-        assert_eq!(localized_value(xml, "titles", "title", &["en_US"]).as_deref(), Some("Glass Flower"));
-        assert_eq!(localized_value(xml, "titles", "title", &["en"]).as_deref(), Some("Glass Flower"));
-        assert_eq!(localized_value(xml, "titles", "title", &["fr_FR"]), None);
+        assert_eq!(shown_text(xml, "title").as_deref(), Some("Glass Flower"));
+        assert_eq!(pick_locale(&view.localized, "title", &["en"]), Some("Glass Flower"));
+        assert_eq!(pick_locale(&view.localized, "title", &["fr_FR"]), None);
         assert!(!is_known_root("resources"));
+    }
+
+    /// The way Xiaomi's editor writes the file: plain copies, an empty description, CDATA.
+    const EDITOR: &str = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?>
+<theme>
+<version><![CDATA[1.0]]></version>
+<author>Mem</author>
+<designer>Mem</designer>
+<title>Blue Flowers</title>
+<description/>
+<designers>
+<designer locale=\"en_US\"><![CDATA[moscreen]]></designer>
+</designers>
+<titles>
+<title locale=\"en_US\"><![CDATA[Blue Flowers]]></title>
+<title locale=\"zh_CN\"><![CDATA[蓝花]]></title>
+</titles>
+<descriptions>
+<description locale=\"en_US\"><![CDATA[Slide up to unlock.]]></description>
+</descriptions>
+<miuiAdapterVersion>3.1</miuiAdapterVersion>
+</theme>
+";
+
+    fn set(field: &str, locale: &str, value: &str) -> LocalizedUpdate {
+        LocalizedUpdate { field: field.into(), locale: locale.into(), value: value.into() }
+    }
+
+    #[test]
+    fn reads_what_phones_show() {
+        assert_eq!(shown_text(EDITOR, "description").as_deref(), Some("Slide up to unlock."));
+        assert_eq!(shown_text(EDITOR, "designer").as_deref(), Some("moscreen"));
+        assert_eq!(shown_text(EDITOR, "author").as_deref(), Some("Mem"));
+        assert_eq!(makers(EDITOR), ["Mem", "moscreen"]);
+        let odd = "<theme><title>A</title><titles><title locale=\"en_US\">Rock &amp; Roll</title></titles></theme>";
+        assert_eq!(shown_text(odd, "title").as_deref(), Some("Rock & Roll"));
+        let foreign = "<theme><title/><titles><title locale=\"zh_CN\">花</title></titles></theme>";
+        assert_eq!(shown_text(foreign, "title").as_deref(), Some("花"));
+    }
+
+    #[test]
+    fn edits_one_language_and_nothing_else() {
+        let out = update_localized(EDITOR, &[set("title", "zh_CN", "夜 & 花")]).unwrap();
+        assert_eq!(out, EDITOR.replace("<![CDATA[蓝花]]>", "夜 &amp; 花"));
+        assert_eq!(update_localized(EDITOR, &[set("title", "zh_CN", "蓝花")]).unwrap(), EDITOR);
+        let added = update_localized(EDITOR, &[set("title", "ru_RU", "Синие цветы")]).unwrap();
+        assert_eq!(added, EDITOR.replace("</titles>", "<title locale=\"ru_RU\">Синие цветы</title>\n</titles>"));
+        let gone = update_localized(&added, &[set("title", "ru_RU", "")]).unwrap();
+        assert_eq!(gone, EDITOR);
+    }
+
+    #[test]
+    fn adds_and_drops_whole_groups() {
+        let out = update_localized(EDITOR, &[set("author", "es_ES", "Mem")]).unwrap();
+        assert_eq!(out, EDITOR.replace("\n</theme>", "\n<authors>\n<author locale=\"es_ES\">Mem</author>\n</authors>\n</theme>"));
+        assert_eq!(update_localized(&out, &[set("author", "es_ES", " ")]).unwrap(), EDITOR);
+        let short = "<theme><title>A</title><titles/></theme>";
+        let out = update_localized(short, &[set("title", "de_DE", "B")]).unwrap();
+        assert_eq!(out, "<theme><title>A</title><titles>\n<title locale=\"de_DE\">B</title>\n</titles></theme>");
+        assert!(update_localized(short, &[set("version", "de_DE", "B")]).is_err());
+        assert!(update_localized(short, &[set("title", "German\"", "B")]).is_err());
+    }
+
+    #[test]
+    fn copies_follow_the_plain_field() {
+        let rename = [FieldUpdate { name: "title".into(), value: "Night Garden".into() }, FieldUpdate { name: "designer".into(), value: "Me".into() }];
+        let copies = copies_to_update(EDITOR, &rename);
+        // The Chinese title and the other designer were not copies.
+        assert_eq!(copies.iter().map(|c| (c.field.as_str(), c.locale.as_str())).collect::<Vec<_>>(), [("title", "en_US")]);
+        let out = update_localized(&update(Some(EDITOR), &rename).unwrap(), &copies).unwrap();
+        assert_eq!(shown_text(&out, "title").as_deref(), Some("Night Garden"));
+        assert!(out.contains("蓝花"));
+        assert!(copies_to_update(EDITOR, &[FieldUpdate { name: "title".into(), value: "Blue Flowers".into() }]).is_empty());
     }
 
     const SAMPLE: &str = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<MIUI-Theme>\n<!-- keep me -->\n<title>Old &amp; Gold</title>\n<designer>D</designer>\n<author/>\n<title xml:lang=\"zh_CN\">旧</title>\n<custom>x</custom>\n</MIUI-Theme>\n";

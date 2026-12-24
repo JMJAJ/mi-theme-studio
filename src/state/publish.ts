@@ -7,6 +7,8 @@ import {
   type DesignerCopyrightFile,
   type DesignerPackageAudit,
   type DesignerProofEntry,
+  type DesignerProofOutline,
+  type DesignerProofRequest,
   type DesignerProofInfo,
   type DesignerProductDetail,
   type DesignerProductRow,
@@ -15,11 +17,14 @@ import {
   type ProofWorkingFiles,
 } from '../lib/api';
 import type { ProjectSnapshot } from '../lib/types';
-import { save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { changedParts, changeLogFrom, noteSent, sameName, type PublishDraft, type Who } from '../lib/publishRecord';
+import { partName } from '../lib/partNames';
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { formatBytes, plural } from '../lib/format';
-import { targetOf } from '../lib/themeTarget';
-import { goTo } from './actions';
+import { metaField, targetOf } from '../lib/themeTarget';
+import { applyAllDrafts, goTo, updateMetadata } from './actions';
+import { changeRecord, currentRecord, noteStation, recordOf, wantsReasons, whoIs } from './publishNotes';
 import { toast, useStore } from './store';
 
 export type PublishStep = 'account' | 'details' | 'proof' | 'submit' | 'done';
@@ -74,6 +79,8 @@ interface PublishState {
   signingIn: boolean;
   miuiVersion: 'V12' | 'V15' | 'V17';
   form: PublishForm;
+  /** Values the form was filled with from the theme; one still in place follows the theme. */
+  auto: Partial<PublishForm>;
   tags: string[];
   tagGroups: DesignerTagGroup[];
   gifUrl: string | null;
@@ -90,6 +97,10 @@ interface PublishState {
   extraEntries: DesignerProofEntry[];
   /** Files unticked in the tree. */
   excludedExtra: string[];
+  /** Picked earlier, but nothing is there any more. */
+  goneFiles: string[];
+  /** What the ZIP would hold as it is now. */
+  outline: DesignerProofOutline | null;
   sources: string;
   /** What the declaration says about the layered working files. */
   workingFiles: ProofWorkingFiles;
@@ -118,6 +129,7 @@ const initial = (): Omit<PublishState, 'signingIn' | 'tagGroups'> => ({
   step: 'account',
   miuiVersion: 'V15',
   form: { ...EMPTY_FORM },
+  auto: {},
   tags: [],
   gifUrl: null,
   proofInfo: null,
@@ -127,6 +139,8 @@ const initial = (): Omit<PublishState, 'signingIn' | 'tagGroups'> => ({
   extraFiles: [],
   extraEntries: [],
   excludedExtra: [],
+  goneFiles: [],
+  outline: null,
   sources: '',
   workingFiles: 'included',
   aiText: '',
@@ -147,6 +161,69 @@ const get = usePublish.getState;
 
 export const projectId = (p: ProjectSnapshot | null) => (p ? `${p.sourcePath ?? ''}|${p.name}` : null);
 
+// ----- choices kept with the theme --------------------------------------------------
+
+const draftOf = (s: PublishState): PublishDraft => ({
+  form: s.form,
+  auto: s.auto,
+  tags: s.tags,
+  miuiVersion: s.miuiVersion,
+  includeArtwork: s.includeArtwork,
+  excludedArtwork: s.excludedArtwork,
+  ownProof: s.ownProof,
+  extraFiles: s.extraFiles,
+  excludedExtra: s.excludedExtra,
+  sources: s.sources,
+  workingFiles: s.workingFiles,
+  aiText: s.aiText,
+  process: s.process,
+});
+
+let waiting: { who: Who; draft: PublishDraft } | null = null;
+let timer = 0;
+function storeDraft() {
+  if (!waiting) return;
+  const { who, draft } = waiting;
+  waiting = null;
+  changeRecord(who, (r) => (JSON.stringify(r.draft) === JSON.stringify(draft) ? r : { ...r, draft }));
+}
+
+usePublish.subscribe((s, before) => {
+  // A theme that was just opened or cancelled has nothing new to keep.
+  if (!s.projectId || s.projectId !== before.projectId || s.projectId !== projectId(useStore.getState().project)) return;
+  const [now, was] = [draftOf(s), draftOf(before)];
+  if ((Object.keys(now) as (keyof PublishDraft)[]).every((k) => now[k] === was[k])) return;
+  waiting = { who: { ...whoIs(useStore.getState().project), productId: s.updateOf?.productId }, draft: now };
+  clearTimeout(timer);
+  timer = setTimeout(storeDraft, 400) as unknown as number;
+});
+
+/** Everything a draft says about the proof; the rest depends on what is being published. */
+const proofPart = ({ includeArtwork, excludedArtwork, ownProof, extraFiles, excludedExtra, sources, workingFiles, aiText, process }: PublishDraft) => ({
+  includeArtwork,
+  excludedArtwork,
+  ownProof,
+  extraFiles,
+  excludedExtra,
+  sources,
+  workingFiles,
+  aiText,
+  process,
+});
+
+/** Brings back what was chosen for the open theme last time, without opening the publish steps. */
+export function resumePublishing() {
+  const project = useStore.getState().project;
+  const id = projectId(project);
+  if (!id || get().running || get().projectId === id) return;
+  storeDraft();
+  const draft = currentRecord()?.draft;
+  if (!draft) return;
+  set({ ...initial(), ...draft, auto: draft.auto ?? {}, projectId: id });
+  void prefill();
+  void rescanExtras(draft.extraFiles);
+}
+
 function hash(text: string): string {
   let h = 2166136261;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
@@ -161,7 +238,7 @@ function packageKey(): string {
 
 export function proofKey(): string {
   const s = get();
-  return hash(JSON.stringify([s.form.productName, s.form.designerName, s.ownProof, artworkIncluded(s), s.excludedArtwork, s.extraFiles, s.excludedExtra, s.sources, s.workingFiles, s.aiText, s.process, packageKey()]));
+  return hash(JSON.stringify([s.form.productName, s.form.designerName, s.form.versionName, s.ownProof, artworkIncluded(s), s.excludedArtwork, s.extraFiles, s.excludedExtra, s.sources, s.workingFiles, s.aiText, s.process, packageKey()]));
 }
 
 export const updateForm = (patch: Partial<PublishForm>) => set((s) => ({ form: { ...s.form, ...patch } }));
@@ -197,22 +274,38 @@ export async function loadTags() {
   }
 }
 
+/** The store details a theme starts with, from its own. */
+export function detailsFrom(info: DesignerProofInfo, nickname: string): Pick<PublishForm, 'productName' | 'versionName' | 'designerName' | 'authorName' | 'description'> {
+  return {
+    productName: info.title.trim().slice(0, 18).trim(),
+    versionName: info.version || '1.0',
+    designerName: (info.designer || info.author || nickname).trim().slice(0, 20),
+    authorName: (info.author || info.designer || nickname).trim().slice(0, 20),
+    description: info.description.slice(0, 1000),
+  };
+}
+
+/** Fills in what is empty, and brings along what was filled in before and not typed over. */
+export function fillForm(form: PublishForm, auto: Partial<PublishForm>, from: Partial<PublishForm>): Pick<PublishState, 'form' | 'auto'> {
+  const next = { ...form };
+  const filled = { ...auto };
+  for (const key of Object.keys(from) as (keyof PublishForm)[]) {
+    const value = from[key] ?? '';
+    if (!value || (next[key] && next[key] !== auto[key])) continue;
+    next[key] = value;
+    filled[key] = value;
+  }
+  return { form: next, auto: filled };
+}
+
 /** Fills the store details from description.xml. */
 async function prefill() {
+  const id = get().projectId;
   try {
     const info = await api.designerProofInfo();
+    if (get().projectId !== id) return;
     const nickname = useStore.getState().designer?.nickname ?? '';
-    set((s) => ({
-      proofInfo: info,
-      form: {
-        ...s.form,
-        productName: s.form.productName || info.title.slice(0, 18),
-        versionName: s.form.versionName || info.version || '1.0',
-        designerName: s.form.designerName || (info.designer || info.author || nickname).slice(0, 20),
-        authorName: s.form.authorName || (info.author || info.designer || nickname).slice(0, 20),
-        description: s.form.description || info.description,
-      },
-    }));
+    set((s) => ({ proofInfo: info, ...fillForm(s.form, s.auto, detailsFrom(info, nickname)) }));
     if (get().tagGroups.length && !get().tags.length) set({ tags: suggestTags(get().tagGroups, info) });
   } catch {
     // No project details yet; the fields stay editable.
@@ -237,11 +330,19 @@ export async function refreshProofInfo() {
   }
 }
 
-/** Starts (or resumes) publishing the open project, as a new theme or as a new version of `update`. */
-export function startPublishing(update?: DesignerProductDetail) {
+/**
+ * Starts (or resumes) publishing the open project, as a new theme or as a new version of
+ * `update`. What was chosen last time for this theme comes back.
+ */
+export function startPublishing(update?: DesignerProductDetail, step?: PublishStep) {
   const project = useStore.getState().project;
   if (!project) return;
+  if (get().running) {
+    goTo('check');
+    return;
+  }
   const id = projectId(project);
+  if (update) noteStation(update, update.versionName ?? undefined, refusalReasons(update.refusalReason));
   const target: UpdateTarget | null = update
     ? {
         productId: update.productId,
@@ -252,8 +353,13 @@ export function startPublishing(update?: DesignerProductDetail) {
       }
     : get().projectId === id ? get().updateOf : null;
   if (get().projectId !== id || get().updateOf?.productId !== target?.productId) {
+    storeDraft();
+    const draft = (update ? recordOf({ ...whoIs(project), productId: update.productId }) : currentRecord())?.draft ?? null;
     set({ ...initial(), projectId: id, updateOf: target });
-    if (!target) void prefillTarget(id);
+    if (draft && !update) set({ ...draft, auto: draft.auto ?? {} });
+    else if (draft) set({ ...proofPart(draft), form: { ...EMPTY_FORM, versionName: draft.form.versionName, changeLog: draft.form.changeLog, talkToUs: draft.form.talkToUs }, auto: { versionName: draft.auto?.versionName } });
+    if (draft) void rescanExtras(draft.extraFiles);
+    if (!target && !draft) void prefillTarget(id);
     if (update) {
       // Start from what is on the station; the version and change log are new.
       const mv = update.auditMiuiVersion;
@@ -271,7 +377,7 @@ export function startPublishing(update?: DesignerProductDetail) {
     }
   }
   const signedIn = !!useStore.getState().designer?.signedIn;
-  set((s) => ({ active: true, step: s.step === 'done' ? 'details' : signedIn && s.step === 'account' ? 'details' : s.step }));
+  set((s) => ({ active: true, step: step ?? (s.step === 'done' ? 'details' : signedIn && s.step === 'account' ? 'details' : s.step) }));
   void prefill();
   void loadTags();
   if (!usePublished.getState().loaded) void refreshPublished();
@@ -281,30 +387,60 @@ export function startPublishing(update?: DesignerProductDetail) {
 /** Back to Check & export; the publish stays where it was. */
 export const pausePublishing = () => set({ active: false });
 
+/** Leaves the publish steps. What was chosen stays with the theme for next time. */
 export function cancelPublishing() {
+  storeDraft();
   set({ ...initial() });
+}
+
+/** Forgets what was chosen for this theme and starts from its details again. */
+export function startOver() {
+  const { updateOf, projectId: id, step, proofInfo } = get();
+  clearTimeout(timer);
+  waiting = null;
+  changeRecord({ ...whoIs(useStore.getState().project), productId: updateOf?.productId }, (r) => (r.draft ? { ...r, draft: null } : r));
+  set({
+    ...initial(),
+    active: true,
+    projectId: id,
+    updateOf,
+    step,
+    proofInfo,
+    ...(proofInfo && fillForm({ ...EMPTY_FORM }, {}, detailsFrom(proofInfo, useStore.getState().designer?.nickname ?? ''))),
+  });
+  if (!updateOf) void prefillTarget(id);
+  void prefill();
 }
 
 export function setStep(step: PublishStep) {
   set({ step });
 }
 
+/** Where to go on after signing in: what was prepared signed out is not gone through again. */
+function firstOpenStep(): PublishStep {
+  const s = get();
+  if (detailProblems(s).length) return 'details';
+  return ticked(s).length ? 'submit' : 'proof';
+}
+
 /** Called when the Design Station session changes. */
 export function onDesignerSession(signedIn: boolean) {
   set({ signingIn: false });
   if (signedIn) {
-    if (get().active && get().step === 'account') set({ step: 'details' });
+    if (get().active && get().step === 'account') set({ step: firstOpenStep() });
     void loadTags();
     void refreshPublished();
   } else {
     usePublished.setState({ rows: [], loaded: false, error: null });
-    if (get().active && get().step !== 'done') set({ step: 'account' });
+    // Details and proof can be prepared signed out; sending cannot.
+    if (get().active && get().step === 'submit') set({ step: 'account' });
   }
 }
 
 export async function signIn() {
   if (get().signingIn) {
-    void api.designerLoginOpen();
+    // Brings the window to the front; the first click reports what goes wrong.
+    void api.designerLoginOpen().catch(() => undefined);
     return;
   }
   set({ signingIn: true });
@@ -361,15 +497,6 @@ export function artworkIncluded(s: Pick<PublishState, 'includeArtwork' | 'extraE
   return s.includeArtwork ?? !ticked(s).some((e) => e.source);
 }
 
-/** What would make a reviewer doubt the ticked working files. They open them in Photoshop and check the layers. */
-export function sourceProblems(files: DesignerProofEntry[]): { flat: string[]; noPsd: boolean } {
-  const sources = files.filter((e) => e.source);
-  return {
-    flat: sources.filter((e) => e.layers !== null && e.layers <= 1).map((e) => e.rel),
-    noPsd: sources.length > 0 && !sources.some((e) => /\.ps[db]$/i.test(e.path)),
-  };
-}
-
 /** What the proof is made of, as ticked in the file tree. */
 export function proofSelection(s: Pick<PublishState, 'includeArtwork' | 'excludedArtwork' | 'extraFiles' | 'extraEntries' | 'excludedExtra'>) {
   return { includeArtwork: artworkIncluded(s), excludeArtwork: s.excludedArtwork, extraFiles: s.extraFiles, excludeExtra: s.excludedExtra };
@@ -382,9 +509,12 @@ export function ticked(s: Pick<PublishState, 'extraEntries' | 'excludedExtra'>):
 }
 
 async function rescanExtras(paths: string[]) {
+  const id = get().projectId;
   try {
     const entries = paths.length ? await api.designerProofScan(paths) : [];
-    set({ extraEntries: entries });
+    if (get().projectId !== id) return;
+    const found = new Set(entries.map((e) => e.root));
+    set({ extraEntries: entries, goneFiles: paths.filter((p) => !found.has(p)) });
   } catch (e) {
     toast('error', `Could not read the files: ${errorMessage(e)}`);
   }
@@ -412,6 +542,74 @@ export function setProofIncluded(kind: 'artwork' | 'extra', keys: string[], incl
     for (const k of keys) include ? next.delete(k) : next.add(k);
     return kind === 'artwork' ? { excludedArtwork: [...next] } : { excludedExtra: [...next] };
   });
+}
+
+/** The proof as chosen now. */
+export function proofRequest(s: PublishState): DesignerProofRequest {
+  return {
+    title: s.form.productName,
+    designer: s.form.designerName,
+    version: s.form.versionName,
+    ...proofSelection(s),
+    sources: s.sources,
+    workingFiles: s.workingFiles,
+    aiText: s.aiText,
+    process: s.process,
+    ownFiles: s.ownProof,
+  };
+}
+
+/** Works out what the ZIP would hold, for looking it over before it is sent. */
+export async function loadOutline() {
+  const key = proofKey();
+  try {
+    const outline = await api.designerProofOutline(proofRequest(get()));
+    if (proofKey() === key) set({ outline });
+  } catch {
+    set({ outline: null });
+  }
+}
+
+/**
+ * Writes a change log to start from: what differs between the open theme and the version
+ * last sent from here, or the .mtz of an earlier version.
+ */
+export async function suggestChangeLog(from: 'sent' | 'file') {
+  let path: string | undefined;
+  if (from === 'file') {
+    const picked = await openDialog({ title: 'The version people have now', multiple: false, filters: [{ name: 'MIUI theme package', extensions: ['mtz', 'zip'] }] });
+    if (typeof picked !== 'string') return;
+    path = picked;
+  }
+  const before = path ? null : currentRecord()?.sent;
+  if (!path && !before) return;
+  try {
+    const [was, now] = await Promise.all([path ? api.themePrints(path) : before!, api.themePrints()]);
+    const text = changeLogFrom(changedParts(was, now), partName);
+    if (!text) {
+      toast('info', 'No part of the theme differs from that version.');
+      return;
+    }
+    const written = get().form.changeLog.trim();
+    if (!written.includes(text)) updateForm({ changeLog: written ? `${written}\n${text}` : text });
+  } catch (e) {
+    toast('error', `Compare versions: ${errorMessage(e)}`);
+  }
+}
+
+/** Makes the theme's own name and version say what the store page says. */
+export async function copyDetails() {
+  const { productName, versionName } = get().form;
+  const view = await api.metadataGet().catch(() => null);
+  if (!view?.exists) return;
+  const info = get().proofInfo;
+  const fields = [];
+  // A longer name that was only cut for the store stays.
+  const cut = info && info.title.trim().length > 18 && info.title.trim().startsWith(productName.trim());
+  if (productName.trim() && !cut) fields.push({ name: 'title', value: productName.trim() });
+  if (versionName.trim() && metaField(view, 'version') !== versionName.trim()) fields.push({ name: 'version', value: versionName.trim() });
+  const english = view.localized.filter((t) => t.field === 'title' && /^en/i.test(t.locale)).map((t) => ({ ...t, value: productName.trim() }));
+  if (fields.length && (await updateMetadata(fields, 'Copy the store details', fields.some((f) => f.name === 'title') ? english : []))) await refreshProofInfo();
 }
 
 /** Saves the designer's own proof (their files, untouched) where they want it. */
@@ -475,16 +673,9 @@ export async function exportProof() {
   if (!output) return;
   useStore.setState({ busy: 'Building proof of copyright…' });
   try {
-    const result = await api.designerProofBuild({
-      output,
-      title,
-      designer,
-      ...(sameProject ? proofSelection(s) : proofSelection({ includeArtwork: true, excludedArtwork: [], extraFiles: [], extraEntries: [], excludedExtra: [] })),
-      sources: sameProject ? s.sources : '',
-      workingFiles: sameProject ? s.workingFiles : 'included',
-      aiText: sameProject ? s.aiText : '',
-      process: sameProject ? s.process : '',
-    });
+    // The same ZIP that would be sent.
+    const chosen = proofRequest(sameProject ? s : { ...s, ...initial(), includeArtwork: true });
+    const result = await api.designerProofBuild({ ...chosen, output, title, designer });
     toast('success', `Proof of copyright exported: ${plural(result.files, 'file')}, ${formatBytes(result.bytes)}.`, result.path, [
       { label: 'Show in folder', run: () => void revealItemInDir(result.path) },
     ]);
@@ -502,6 +693,11 @@ export async function exportProof() {
  */
 export async function runPublish() {
   if (get().running) return;
+  if (!useStore.getState().designer?.signedIn) {
+    toast('warning', 'Sign in to the Design Station first. Everything you prepared stays.');
+    set({ step: 'account' });
+    return;
+  }
   const problems = detailProblems(get());
   if (problems.length) {
     toast('warning', `Still needed: ${problems.join(', ')}.`);
@@ -517,6 +713,8 @@ export async function runPublish() {
   const mark = (id: TaskId, state: TaskState) => set((s) => ({ tasks: { ...s.tasks, [id]: state } }));
   let current: TaskId = 'package';
   try {
+    // Edits still open in an editor belong to the package too.
+    if (!(await applyAllDrafts())) return;
     const pk = packageKey();
     if (get().audit?.key !== pk) {
       mark('package', 'running');
@@ -530,17 +728,7 @@ export async function runPublish() {
     let proof = get().proof;
     if (proof?.key !== prk) {
       mark('proof', 'running');
-      const s = get();
-      const result = await api.designerProofBuild({
-        title: s.form.productName,
-        designer: s.form.designerName,
-        ...proofSelection(s),
-        sources: s.sources,
-        workingFiles: s.workingFiles,
-        aiText: s.aiText,
-        process: s.process,
-        ownFiles: s.ownProof,
-      });
+      const result = await api.designerProofBuild(proofRequest(get()));
       proof = { ...result, key: prk };
       set({ proof, copyright: null });
     }
@@ -568,6 +756,11 @@ export async function runPublish() {
       changeLog: s.updateOf?.live ? s.form.changeLog : null,
     });
     mark('submit', 'done');
+    storeDraft();
+    const prints = await api.themePrints().catch(() => null);
+    changeRecord({ ...whoIs(useStore.getState().project), productId: s.updateOf?.productId }, (r) =>
+      noteSent(r, { id: s.audit!.data.auditId, version: s.form.versionName.trim(), changeLog: s.updateOf?.live ? s.form.changeLog.trim() : '', at: new Date().toISOString(), prints }),
+    );
     set({ step: 'done' });
     toast('success', s.updateOf?.live ? `Version ${s.form.versionName} submitted for review.` : 'Submitted to Xiaomi Themes for review.');
     void refreshPublished();
@@ -599,13 +792,33 @@ export async function refreshPublished() {
   }
   usePublished.setState({ loading: true, error: null });
   try {
-    const answer = await api.designerProducts();
-    usePublished.setState({ rows: answer?.data ?? [], loaded: true });
+    const rows = (await api.designerProducts())?.data ?? [];
+    usePublished.setState({ rows, loaded: true });
+    void noteReviews(rows);
   } catch (e) {
     usePublished.setState({ error: errorMessage(e) });
   } finally {
     usePublished.setState({ loading: false });
   }
+}
+
+/** Keeps the answers to themes this app has notes on; the reasons of a rejection are asked for once. */
+async function noteReviews(rows: DesignerProductRow[]) {
+  for (const row of rows) {
+    if (wantsReasons(row)) {
+      try {
+        const detail = await api.designerProduct(row.productId);
+        noteStation({ ...row, ...detail }, detail.versionName ?? undefined, refusalReasons(detail.refusalReason));
+      } catch {
+        // Asked for again with the next refresh.
+      }
+    } else if (recordOf({ productId: row.productId, title: row.productName })) noteStation(row, row.versionName ?? undefined);
+  }
+}
+
+/** The store entry the open theme would collide with: its own earlier version, or another of the same name. */
+export function existingEntry(rows: DesignerProductRow[], productId: string | null | undefined, name: string): DesignerProductRow | undefined {
+  return rows.find((r) => !!productId && r.productId === productId) ?? rows.find((r) => sameName(r.productName, name));
 }
 
 export type ReviewTone = 'blue' | 'orange' | 'green' | 'red' | 'grey' | 'online';

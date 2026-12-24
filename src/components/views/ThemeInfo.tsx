@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, FileCode2, Info } from 'lucide-react';
 import { api, errorMessage } from '../../lib/api';
+import { languageName, overrides, PER_LANGUAGE, type Override } from '../../lib/languages';
 import type { MetadataView } from '../../lib/types';
 import { useStore } from '../../state/store';
 import * as A from '../../state/actions';
+import { ThemeLanguages } from './ThemeLanguages';
 
 const KNOWN: { name: string; label: string; hint: string; wide?: boolean; multiline?: boolean }[] = [
   { name: 'title', label: 'Title', hint: 'Theme name shown in Theme Manager.' },
@@ -16,7 +18,13 @@ const KNOWN: { name: string; label: string; hint: string; wide?: boolean; multil
   { name: 'keywords', label: 'Keywords', hint: 'Semicolon-separated keywords.', wide: true },
 ];
 
-function Field({ name, label, hint, wide, multiline, initial }: { name: string; label: string; hint: string; wide?: boolean; multiline?: boolean; initial: string }) {
+/** Current themes use the first, older ones the second. */
+const ROOTS = ['theme', 'MIUI-Theme'];
+
+/** The groups that hold one text per language, edited under Languages. */
+const GROUPS = PER_LANGUAGE.map((f) => `${f}s`);
+
+function Field({ name, label, hint, wide, multiline, initial, own = [] }: { name: string; label: string; hint: string; wide?: boolean; multiline?: boolean; initial: string; own?: Override[] }) {
   const [value, setValue] = useState(initial);
   useEffect(() => setValue(initial), [initial]);
   const commit = () => {
@@ -46,6 +54,11 @@ function Field({ name, label, hint, wide, multiline, initial }: { name: string; 
       <span className="field-hint">
         <code>&lt;{name}&gt;</code> · {hint}
       </span>
+      {own.map((o) => (
+        <span key={o.text} className="field-hint field-own" title={o.text}>
+          <b>{o.locales.map(languageName).join(', ')}:</b> {o.text}
+        </span>
+      ))}
     </div>
   );
 }
@@ -69,7 +82,7 @@ export function ThemeInfo() {
 
   const plain = useMemo(() => new Map((view?.fields ?? []).filter((f) => !f.attributes.length && !f.complex).map((f) => [f.name, f.value])), [view]);
   const others = (view?.fields ?? []).filter((f) => !f.attributes.length && !f.complex && !KNOWN.some((k) => k.name === f.name));
-  const localized = (view?.fields ?? []).filter((f) => f.attributes.length || f.complex);
+  const structured = (view?.fields ?? []).filter((f) => (f.attributes.length || f.complex) && !GROUPS.includes(f.name));
 
   if (!hasProject) return <div className="empty">Open a package first.</div>;
 
@@ -122,16 +135,17 @@ export function ThemeInfo() {
 
         {view?.exists && !view.error && (
           <>
-            {view.root !== 'MIUI-Theme' && (
+            {!ROOTS.includes(view.root) && (
               <div className="banner banner-warn" style={{ marginBottom: 14 }}>
-                <AlertTriangle /> Root element is <code>{view.root}</code>; MIUI packages use <code>MIUI-Theme</code>.
+                <AlertTriangle /> Root element is <code>{view.root}</code>; themes use <code>theme</code> or <code>MIUI-Theme</code>.
               </div>
             )}
             <div className="form-grid">
               {KNOWN.map((f) => (
-                <Field key={f.name} {...f} initial={plain.get(f.name) ?? ''} />
+                <Field key={f.name} {...f} initial={plain.get(f.name) ?? ''} own={overrides(view.localized, f.name, plain.get(f.name) ?? '')} />
               ))}
             </div>
+            <ThemeLanguages texts={view.localized} plain={plain} />
             {others.length > 0 && (
               <div className="section">
                 <div className="section-head">
@@ -145,10 +159,10 @@ export function ThemeInfo() {
                 </div>
               </div>
             )}
-            {localized.length > 0 && (
+            {structured.length > 0 && (
               <div className="section">
                 <div className="section-head">
-                  <h2>Localized and structured fields</h2>
+                  <h2>Structured fields</h2>
                   <span className="muted">Read-only here — edit them in the XML editor</span>
                 </div>
                 <table className="table surface">
@@ -160,7 +174,7 @@ export function ThemeInfo() {
                     </tr>
                   </thead>
                   <tbody>
-                    {localized.map((f, i) => (
+                    {structured.map((f, i) => (
                       <tr key={i}>
                         <td className="mono">{f.name}</td>
                         <td className="mono muted">{f.attributes.map(([k, v]) => `${k}="${v}"`).join(' ')}</td>

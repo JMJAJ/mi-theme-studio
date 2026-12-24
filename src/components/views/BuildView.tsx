@@ -7,6 +7,7 @@ import { runCommand } from '../../state/commands';
 import { formatBytes, formatTime, plural } from '../../lib/format';
 import { ProblemList } from './ProblemList';
 import { ExportChecklist } from './ExportChecklist';
+import { ReadinessSection } from './PublishReadiness';
 import { TargetPicker } from './TargetPicker';
 import { PublishWizard } from './PublishWizard';
 import { PublishedThemes } from './PublishedThemes';
@@ -88,6 +89,8 @@ export function BuildView() {
 
         <ExportChecklist />
 
+        <ReadinessSection />
+
         <PublishedThemes />
 
         <div className="stats">
@@ -124,7 +127,7 @@ export function BuildView() {
           </div>
         </div>
 
-        <div className="section">
+        <div className="section" id="problems">
           <div className="section-head">
             <h2>Problems</h2>
             {validation && (

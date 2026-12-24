@@ -5,7 +5,7 @@ import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
 import { create } from 'zustand';
-import { errorMessage } from '../lib/api';
+import { api, errorMessage } from '../lib/api';
 import { ensureCanDiscard } from './actions';
 import { toast } from './store';
 
@@ -14,6 +14,8 @@ type Status = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'inst
 export const useUpdater = create<{ status: Status; version?: string; notes?: string; progress?: number; error?: string; checkedAt?: number }>(() => ({ status: 'idle' }));
 
 let pending: Update | null = null;
+/** The update that is downloaded and waits to be installed. */
+let downloaded: Update | null = null;
 let started = false;
 
 /** Ask GitHub for a newer version. `manual` reports "up to date" and errors as toasts. */
@@ -42,19 +44,32 @@ export async function checkForUpdate(manual = false) {
 
 /** Download, install and restart. */
 export async function installUpdate() {
-  if (!pending) return;
-  if (!(await ensureCanDiscard('update and restart'))) return;
+  const update = pending;
+  if (!update) return;
   let total = 0;
   let received = 0;
-  useUpdater.setState({ status: 'downloading', progress: 0 });
+  useUpdater.setState({ status: 'downloading', progress: downloaded === update ? 1 : 0 });
   try {
-    await pending.downloadAndInstall((event) => {
-      if (event.event === 'Started') total = event.data.contentLength ?? 0;
-      else if (event.event === 'Progress') {
-        received += event.data.chunkLength;
-        useUpdater.setState({ progress: total ? Math.min(1, received / total) : undefined });
-      } else if (event.event === 'Finished') useUpdater.setState({ status: 'installing' });
-    });
+    if (downloaded !== update) {
+      await update.download((event) => {
+        if (event.event === 'Started') total = event.data.contentLength ?? 0;
+        else if (event.event === 'Progress') {
+          received += event.data.chunkLength;
+          useUpdater.setState({ progress: total ? Math.min(1, received / total) : undefined });
+        }
+      });
+      downloaded = update;
+    }
+    // Asked only now: the theme can be worked on during the download, and that can fail.
+    if (!(await ensureCanDiscard('update and restart'))) {
+      useUpdater.setState({ status: 'available', progress: undefined });
+      return;
+    }
+    useUpdater.setState({ status: 'installing' });
+    // Saved or given up: no copy to offer after the restart.
+    await api.autosaveDiscard().catch(() => undefined);
+    downloaded = null;
+    await update.install();
     await relaunch();
   } catch (e) {
     useUpdater.setState({ status: 'available', progress: undefined });

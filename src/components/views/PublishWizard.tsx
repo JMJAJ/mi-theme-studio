@@ -12,7 +12,9 @@ import {
   CircleUserRound,
   CircleX,
   ExternalLink,
+  ChevronRight,
   FileArchive,
+  FileDiff,
   Film,
   FolderPlus,
   Loader2,
@@ -23,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatBytes, plural } from '../../lib/format';
+import * as A from '../../state/actions';
 import { useStore } from '../../state/store';
 import {
   PUBLISH_STEPS,
@@ -30,6 +33,9 @@ import {
   exportProof,
   cancelPublishing,
   detailProblems,
+  existingEntry,
+  loadOutline,
+  proofKey,
   loadTags,
   pausePublishing,
   refreshProofInfo,
@@ -41,7 +47,8 @@ import {
   removeProofRoot,
   setProofIncluded,
   artworkIncluded,
-  sourceProblems,
+  startOver,
+  suggestChangeLog,
   ticked,
   updateForm,
   uploadVideo,
@@ -51,9 +58,12 @@ import {
   startPublishing,
   type PublishStep,
 } from '../../state/publish';
-import { ProofTree } from './ProofTree';
+import { useRecord } from '../../state/publishNotes';
+import { useReadiness } from '../../state/readiness';
+import { ProofTree, proofTag } from './ProofTree';
+import { ProofChecks, ReadinessStrip, ReviewNotes } from './PublishReadiness';
 import { api, errorMessage } from '../../lib/api';
-import { toast } from '../../state/store';
+import { confirmDialog, toast } from '../../state/store';
 
 const STATION = 'https://zhuti.designer.intl.xiaomi.com/';
 
@@ -64,6 +74,7 @@ export function PublishWizard() {
   const order: PublishStep[] = ['account', 'details', 'proof', 'submit', 'done'];
   const at = order.indexOf(step);
   const updateOf = usePublish((s) => s.updateOf);
+  const detailsDone = usePublish((s) => !detailProblems(s).length);
 
   return (
     <div className="view">
@@ -77,7 +88,7 @@ export function PublishWizard() {
                 : updateOf
                 ? `Uploads the open project as an update to ${updateOf.productName}${updateOf.versionName ? ` (now ${updateOf.versionName})` : ''} and sends it for review.`
                 : 'Sends this theme to the Xiaomi Theme Design Station for review, the same way the website does.'}{' '}
-              Your progress is kept if you leave this page.
+              What you fill in here is kept with the theme on this computer.
             </div>
           </div>
           <div className="actions">
@@ -85,8 +96,19 @@ export function PublishWizard() {
               <ArrowLeft /> Check & export
             </button>
             {step !== 'done' && (
-              <button className="btn" onClick={cancelPublishing} disabled={running}>
-                Cancel publishing
+              <button
+                className="btn"
+                disabled={running}
+                onClick={async () => {
+                  const ok = await confirmDialog({
+                    title: 'Start over?',
+                    message: 'Store details, tags and the files and notes for the proof of copyright are cleared and filled in from the theme again. Your files and past reviews stay.',
+                    confirmLabel: 'Start over',
+                  });
+                  if (ok) startOver();
+                }}
+              >
+                Start over…
               </button>
             )}
           </div>
@@ -95,9 +117,10 @@ export function PublishWizard() {
         {step !== 'done' && (
           <ol className="stepper" aria-label="Publishing steps">
             {PUBLISH_STEPS.map((s, i) => {
-              const done = i < at || (s.id === 'account' && signedIn);
+              const done = s.id === 'account' ? signedIn : i < at && (s.id !== 'details' || detailsDone);
               const current = s.id === step;
-              const reachable = signedIn || s.id === 'account';
+              // Only sending needs the account.
+              const reachable = signedIn || s.id !== 'submit';
               return (
                 <li key={s.id} className={`${current ? 'is-current' : ''} ${done ? 'is-done' : ''}`}>
                   <button disabled={running || current || !reachable} onClick={() => setStep(s.id)} aria-current={current ? 'step' : undefined}>
@@ -110,6 +133,7 @@ export function PublishWizard() {
           </ol>
         )}
 
+        {step !== 'done' && step !== 'submit' && <ReadinessStrip />}
         <div className="surface surface-pad publish-card">
           {step === 'account' && <AccountStep />}
           {step === 'details' && <DetailsStep />}
@@ -169,6 +193,9 @@ function AccountStep() {
       <button className="btn btn-primary" onClick={() => void signIn()}>
         {signingIn ? <Loader2 className="spin" /> : <LogIn />} {signingIn ? 'Waiting for you to sign in…' : 'Sign in with Mi account'}
       </button>
+      <button className="btn" onClick={() => setStep('details')}>
+        Prepare everything first <ArrowRight />
+      </button>
       {designer?.message && <div className="field-error">{designer.message}</div>}
       <div className="field-hint">
         Not a designer yet?{' '}
@@ -198,9 +225,11 @@ function DetailsStep() {
   };
   const updateOf = usePublish((s) => s.updateOf);
   const published = usePublished((s) => s.rows);
+  const signedIn = useStore((s) => !!s.designer?.signedIn);
+  const record = useRecord();
   const problems = detailProblems({ form, tags, updateOf });
-  // Same name as a theme already on the station: offer to publish it as a new version.
-  const existing = !updateOf ? published.find((r) => r.productName.trim().toLowerCase() === form.productName.trim().toLowerCase()) : undefined;
+  // This theme, or one of its name, is already on the station: offer to publish it as a new version.
+  const existing = !updateOf ? existingEntry(published, record?.productId, form.productName) : undefined;
   const field = (key: keyof typeof form) => ({ value: form[key], onChange: (e: { target: { value: string } }) => updateForm({ [key]: e.target.value }) });
 
   return (
@@ -217,7 +246,7 @@ function DetailsStep() {
         <div className="publish-callout is-warn">
           <AlertTriangle />
           <div className="grow">
-            You already published a theme called “{existing.productName}”. A second theme with the same name is usually rejected.
+            “{existing.productName}” is already on the station. A second theme with the same name is usually rejected.
             {canUpdate(existing) ? ' Publish this as a new version of it instead?' : ' Its current review has to finish before it can take a new version.'}
           </div>
           {canUpdate(existing) && (
@@ -236,11 +265,22 @@ function DetailsStep() {
           )}
         </div>
       )}
-      {updateOf && updateOf.refusal.length > 0 && <Refusal reasons={updateOf.refusal} />}
+      <ReviewNotes addable={false} />
       {updateOf?.live && (
         <div className="field">
           <label>What’s new in this version</label>
           <textarea className="textarea" rows={3} {...field('changeLog')} maxLength={1000} placeholder="New icons for…, fixed the clock on…" />
+          <div className="row publish-suggest">
+            {record?.sent && (
+              <button className="btn btn-sm" onClick={() => void suggestChangeLog('sent')} title="Lists the parts that differ from the version last sent from this app">
+                <FileDiff /> List what changed
+              </button>
+            )}
+            <button className="btn btn-sm" onClick={() => void suggestChangeLog('file')} title="Lists the parts that differ from an earlier version you have as a file">
+              <FileDiff /> Compare with an older .mtz…
+            </button>
+            <span className="field-hint grow">Adds the changed parts as a start. Say what people will notice.</span>
+          </div>
         </div>
       )}
       <div className="publish-grid">
@@ -274,6 +314,10 @@ function DetailsStep() {
       <div className="field">
         <label>Description</label>
         <textarea className="textarea" rows={3} {...field('description')} maxLength={1000} />
+        <span className="field-hint">
+          {form.description.length}/1000 · The station takes one description, in English. Names and descriptions for other languages belong to the theme:{' '}
+          <button className="btn-link" onClick={() => A.goTo('design', 'info')}>Theme details</button>
+        </span>
       </div>
       <div className="field">
         <label>Tags <span className="muted">· up to 6 recommended{tagGroups.length && tags.length ? ', suggested from your theme’s keywords' : ''}</span></label>
@@ -300,7 +344,13 @@ function DetailsStep() {
               }
             }}
           />
-          <button className="btn btn-sm" onClick={() => setPickerOpen((v) => !v)} disabled={!tagGroups.length} aria-expanded={pickerOpen}>
+          <button
+            className="btn btn-sm"
+            onClick={() => setPickerOpen((v) => !v)}
+            disabled={!tagGroups.length}
+            aria-expanded={pickerOpen}
+            title={signedIn ? undefined : 'The station’s own tags are listed once you are signed in'}
+          >
             {pickerOpen ? 'Hide tags' : 'Browse tags'}
           </button>
         </div>
@@ -326,7 +376,8 @@ function DetailsStep() {
         <div className="row">
           <button
             className="btn btn-sm"
-            disabled={uploadingVideo}
+            disabled={uploadingVideo || !signedIn}
+            title={signedIn ? undefined : 'Sign in first: the video is uploaded right away'}
             onClick={async () => {
               const picked = await openDialog({ filters: [{ name: 'MP4 video', extensions: ['mp4'] }] });
               if (typeof picked === 'string') void uploadVideo(picked);
@@ -362,13 +413,14 @@ function ProofStep() {
   const aiText = usePublish((s) => s.aiText);
   const processNote = usePublish((s) => s.process);
   const ownProof = usePublish((s) => s.ownProof);
-  const updateOf = usePublish((s) => s.updateOf);
+  const goneFiles = usePublish((s) => s.goneFiles);
+  const signedIn = useStore((s) => !!s.designer?.signedIn);
+  const ready = useReadiness();
   useEffect(() => void refreshProofInfo(), []);
   const chosen = ticked({ extraEntries, excludedExtra });
   const hasSource = chosen.some((e) => e.source);
-  const problems = sourceProblems(chosen);
   const artwork = useMemo(() => (info?.artwork ?? []).map((f) => ({ key: f.path, rel: f.path, size: f.size })), [info]);
-  const extras = useMemo(() => extraEntries.map((e) => ({ key: e.path, rel: e.rel, size: e.size, root: e.root })), [extraEntries]);
+  const extras = useMemo(() => extraEntries.map((e) => ({ key: e.path, rel: e.rel, size: e.size, root: e.root, tag: proofTag(e) })), [extraEntries]);
   const artTicked = artwork.filter((f) => !excludedArtwork.includes(f.key));
 
   const pick = async (directory: boolean) => {
@@ -403,25 +455,15 @@ function ProofStep() {
             : 'None added. Reviewers open the source file in Photoshop and check its layers, so a proof with only the theme’s own images is likely to be rejected. Add a few layered files of the main artwork, such as the lock screen and the clock.'
         }
       />
-      {problems.flat.length > 0 && (
-        <div className="publish-callout is-warn">
+      {goneFiles.map((path) => (
+        <div key={path} className="publish-callout is-warn">
           <AlertTriangle />
-          <div>
-            {problems.flat.slice(0, 3).join(', ')}
-            {problems.flat.length > 3 && ` and ${problems.flat.length - 3} more`} {problems.flat.length === 1 ? 'has' : 'have'} no separate layers, so there
-            is nothing for the reviewer to check. Add the version you worked on, from before it was flattened.
+          <div className="grow">
+            <b>{path.replace(/.*[\\/]/, '')}</b> can no longer be found at {path}. Add it again from where it is now.
           </div>
+          <button className="btn btn-sm" onClick={() => void removeProofRoot(path)}>Forget it</button>
         </div>
-      )}
-      {problems.noPsd && (
-        <div className="publish-callout is-warn">
-          <AlertTriangle />
-          <div>
-            None of these is a PSD, and reviewers use Photoshop. Export a PSD copy with its layers and add it next to the original. In GIMP: File →
-            Export As…, with a name ending in .psd.
-          </div>
-        </div>
-      )}
+      ))}
       {!ownProof && (
         <div className="field-hint">
           Also add licences for anything you did not make, and a screenshot of the image details for your own photos. If the design shows a real
@@ -448,29 +490,17 @@ function ProofStep() {
           : 'Xiaomi asks for one ZIP that shows the theme is yours. The app builds it when you submit: one folder with your source files and a short copyright declaration next to them.'}
       </p>
 
-      {updateOf && updateOf.refusal.length > 0 && <Refusal reasons={updateOf.refusal} />}
-      {updateOf && updateOf.refusal.some((r) => /copyright|original|proof/i.test(r)) && chosen.length === 0 && (
-        <div className="publish-callout is-warn">
-          <AlertTriangle />
-          <div>
-            The last review was rejected over the proof of copyright, and the theme’s own images alone did not convince it. Add evidence that only
-            the author has: layered source files (PSD and similar), screenshots of the design layers in your editor, sketches or work-in-progress
-            exports, and licences for anything you did not make.{' '}
-            <a href="#" onClick={(e) => { e.preventDefault(); void openUrl('https://zhuti.designer.intl.xiaomi.com/docs/proof-of-copyright-example'); }}>
-              Xiaomi’s examples
-            </a>
-          </div>
+      <ReviewNotes addable={false} />
+      <div className="field">
+        <div className="row">
+          <label className="field-label grow">What the reviewer will look for</label>
+          <button className="btn-link" onClick={() => void openUrl('https://zhuti.designer.intl.xiaomi.com/docs/proof-of-copyright-example')}>
+            Xiaomi’s examples
+          </button>
         </div>
-      )}
+        <ProofChecks ready={ready} />
+      </div>
       {!ownProof && info && info.attributions.length > 0 && <Disclosure attributions={info.attributions} />}
-      {ownProof && info && info.attributions.length > 0 && (
-        <div className="publish-callout is-warn">
-          <AlertTriangle />
-          <div>
-            {plural(info.attributions.reduce((n, a) => n + a.files, 0), 'file')} in this theme came from other themes ({info.attributions.map((a) => `“${a.sourceTitle}”`).join(', ')}). With your own proof nothing is disclosed for you, so cover them in your files or the review may reject the theme.
-          </div>
-        </div>
-      )}
 
       {files}
 
@@ -559,27 +589,65 @@ function ProofStep() {
                 entries={artwork}
                 excluded={excludedArtwork}
                 onToggle={(keys, include) => setProofIncluded('artwork', keys, include)}
-                empty="This theme has no images."
+                empty={info ? 'This theme has no images.' : 'Looking through the theme…'}
               />
             )}
           </div>
         </>
       )}
 
-      <div className="row">
-        <button className="btn btn-sm" onClick={() => void exportProof()}>
-          <FileArchive /> Export the ZIP…
-        </button>
-        <span className="field-hint">Optional: keep a copy, or check what will be sent.</span>
-      </div>
+      <ProofOutline />
 
       <StepNav
         back="details"
-        next={() => setStep('submit')}
+        next={() => setStep(signedIn ? 'submit' : 'account')}
+        nextLabel={signedIn ? undefined : 'Sign in to submit'}
         nextDisabled={ownProof && chosen.length === 0}
         hint={ownProof && chosen.length === 0 ? 'Tick at least one file, or switch to “Build it for me”.' : undefined}
       />
     </>
+  );
+}
+
+/** Exactly what Xiaomi gets: every file of the ZIP and the declaration as it will read. */
+function ProofOutline() {
+  const outline = usePublish((s) => s.outline);
+  // Anything that changes the ZIP changes this.
+  const key = usePublish(proofKey);
+  const project = useStore((s) => s.project);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => void loadOutline(), 300);
+    return () => clearTimeout(timer);
+  }, [key, project]);
+  const entries = useMemo(
+    () => (outline?.entries ?? []).map((e) => ({ key: e.name, rel: e.name, size: e.size, tag: e.kind === 'declaration' || e.kind === 'sources' ? { text: 'written for you', tone: 'plain' as const } : proofTag({ path: e.name, source: e.kind === 'source', layers: e.layers }) })),
+    [outline],
+  );
+  return (
+    <div className="field">
+      <div className="row">
+        <button className="proof-outline-head grow" aria-expanded={open} disabled={!outline?.entries.length} onClick={() => setOpen((v) => !v)}>
+          <ChevronRight className={open ? 'is-open' : ''} />
+          <b>What will be sent</b>
+          <span className="muted">{outline ? `${plural(outline.entries.length, 'file')}, ${formatBytes(outline.bytes)} before zipping` : 'Working it out…'}</span>
+        </button>
+        <button className="btn btn-sm" onClick={() => void exportProof()}>
+          <FileArchive /> Export the ZIP…
+        </button>
+      </div>
+      {open && outline && (
+        <>
+          <ProofTree entries={entries} />
+          {outline.declaration && (
+            <>
+              <span className="field-hint">The declaration, made in your name. Read it before you send it.</span>
+              <pre className="proof-declaration">{outline.declaration}</pre>
+            </>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -611,7 +679,7 @@ function Disclosure({ attributions }: { attributions: NonNullable<ReturnType<typ
           ))}
         </div>
       )}
-      <div className="field-hint">Xiaomi may still ask for the owner’s permission for reused artwork; if you have it, add it under Files to include.</div>
+      <div className="field-hint">Xiaomi may still ask for the owner’s permission for reused artwork; if you have it, add it to your files.</div>
     </div>
   );
 }
@@ -621,10 +689,13 @@ function SubmitStep() {
   const designer = useStore((st) => st.designer);
   const percent = s.progress?.total ? Math.round((s.progress.sent / s.progress.total) * 100) : null;
   const started = Object.values(s.tasks).some((t) => t !== 'idle');
+  const ready = useReadiness();
+  const stops = ready?.verdict.bad ?? 0;
 
   return (
     <>
       <h2>Submit</h2>
+      {!s.running && <ReadinessStrip full />}
       <div className="publish-summary">
         <div><span className="muted">{s.updateOf?.live ? 'New version' : s.updateOf ? 'Resubmitting' : 'Theme'}</span>{s.form.productName} {s.form.versionName}{s.updateOf?.live && s.updateOf.versionName ? ` (was ${s.updateOf.versionName})` : ''}</div>
         {s.updateOf?.live && <div><span className="muted">What’s new</span>{s.form.changeLog}</div>}
@@ -632,7 +703,7 @@ function SubmitStep() {
         <div><span className="muted">Designer</span>{s.form.designerName}{s.form.authorName !== s.form.designerName ? ` · author ${s.form.authorName}` : ''}</div>
         <div><span className="muted">Tags</span>{s.tags.join(', ')}</div>
         <div><span className="muted">Preview video</span>{s.gifUrl ? 'Added' : 'None'}</div>
-        <div><span className="muted">Proof</span>{s.ownProof ? `Your own: ${plural(ticked(s).length, 'file')}, sent as they are` : `Generated + ${plural(ticked(s).length, 'of your files')}${(s.proofInfo?.artwork.length ?? 0) - s.excludedArtwork.length > 0 ? ' + artwork' : ''}${s.workingFiles === 'missing' ? ' · working files unavailable' : s.workingFiles === 'none' ? ' · no working files' : ''}${s.aiText.trim() ? ' · AI use disclosed' : ''}`}</div>
+        <div><span className="muted">Proof</span>{s.ownProof ? `Your own: ${plural(ticked(s).length, 'file')}, sent as they are` : `Built for you${ticked(s).length ? `, with ${plural(ticked(s).length, 'file')} of yours` : ''}${artworkIncluded(s) && (s.proofInfo?.artwork.length ?? 0) > s.excludedArtwork.length ? ' + the theme’s images' : ''}${s.workingFiles === 'missing' ? ' · working files unavailable' : s.workingFiles === 'none' ? ' · no working files' : ''}${s.aiText.trim() ? ' · AI use disclosed' : ''}`}</div>
         <div><span className="muted">Account</span>{designer?.nickname ?? '—'}</div>
       </div>
 
@@ -668,7 +739,7 @@ function SubmitStep() {
         </button>
         <span className="grow muted">The theme is built from the open project, so unsaved changes are included.</span>
         <button className="btn btn-primary" onClick={() => void runPublish()} disabled={s.running}>
-          {s.running ? <Loader2 className="spin" /> : <Send />} {s.running ? 'Publishing…' : s.taskError ? 'Try again' : 'Submit for review'}
+          {s.running ? <Loader2 className="spin" /> : <Send />} {s.running ? 'Publishing…' : s.taskError ? 'Try again' : stops ? 'Submit anyway' : 'Submit for review'}
         </button>
       </div>
     </>
@@ -681,23 +752,13 @@ function DoneStep() {
     <div className="publish-signin">
       <PartyPopper className="publish-signin-icon ok" />
       <h2>{name} is submitted</h2>
-      <p className="muted">Xiaomi reviews new themes, usually within a few working days. You’ll get a notification on the Design Station, where you can also follow the status.</p>
+      <p className="muted">
+        Xiaomi reviews new themes, usually within a few working days. The status shows under Check & export and on the Design Station. If it is turned down, the
+        reasons are kept here with the theme, and so is the proof of copyright for next time.
+      </p>
       <div className="row">
         <button className="btn" onClick={() => void openUrl(STATION)}><ExternalLink /> Open Design Station</button>
         <button className="btn btn-primary" onClick={cancelPublishing}>Done</button>
-      </div>
-    </div>
-  );
-}
-
-/** Why the station rejected the last review, quoted as it gave it. */
-function Refusal({ reasons }: { reasons: string[] }) {
-  return (
-    <div className="publish-callout is-err">
-      <CircleX />
-      <div>
-        <b>Why the last review was rejected</b>
-        {reasons.map((r, i) => <div key={i}>{r}</div>)}
       </div>
     </div>
   );

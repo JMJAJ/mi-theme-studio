@@ -122,10 +122,18 @@ export interface MetadataField {
   complex: boolean;
 }
 
+/** A title, name or description for one language (`<titles><title locale="en_US">`). */
+export interface LocalizedText {
+  field: string;
+  locale: string;
+  value: string;
+}
+
 export interface MetadataView {
   exists: boolean;
   root: string;
   fields: MetadataField[];
+  localized: LocalizedText[];
   error: string | null;
 }
 

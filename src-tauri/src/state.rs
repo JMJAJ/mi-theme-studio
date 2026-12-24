@@ -2,9 +2,10 @@
 
 use crate::adb::AdbLogEntry;
 use crate::project::Project;
+use crate::resources::Stock;
 use crate::storage::{AppPaths, Settings};
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -53,6 +54,8 @@ pub struct AppState {
     /// Additional read-only packages held by the Theme Mixer. The legacy
     /// `reference` slot remains separate for the file explorer reference view.
     pub composition_sources: Mutex<HashMap<String, Project>>,
+    /// Apps open in the stock resource browser, by package name.
+    pub stock: Mutex<BTreeMap<String, Arc<Stock>>>,
     pub screenshots: Mutex<Vec<Screenshot>>,
     pub operations: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub settings: Mutex<Settings>,
@@ -73,6 +76,7 @@ impl AppState {
             main: Mutex::new(None),
             reference: Mutex::new(None),
             composition_sources: Mutex::new(HashMap::new()),
+            stock: Mutex::new(BTreeMap::new()),
             screenshots: Mutex::new(Vec::new()),
             operations: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),

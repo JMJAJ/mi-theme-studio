@@ -8,6 +8,7 @@
 //! - `adb`: device discovery, details, screenshots, verified file copy
 //! - `store`: online theme store (browse, details, verified free downloads)
 //! - `iconpack`: Android icon packs (.apk) as a source of theme icons
+//! - `resources`: an app's own resources (.apk or unpacked), to look up and theme
 //! - `ai`: OpenAI-compatible chat client for the assistant
 //! - `designer`: publishing to the Xiaomi Theme Design Station
 //! - `provenance`: where theme material came from (disclosed in the proof of copyright)
@@ -21,6 +22,7 @@ pub mod commands;
 pub mod designer;
 pub mod error;
 pub mod iconpack;
+pub mod resources;
 pub mod inventory;
 pub mod package;
 pub mod project;
@@ -76,7 +78,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .register_uri_scheme_protocol("themeres", protocol::handle)
+        .register_asynchronous_uri_scheme_protocol("themeres", protocol::handle)
         .setup(|app| {
             let resolver = app.path();
             let paths = AppPaths {
@@ -120,7 +122,15 @@ pub fn run() {
             commands::icon_pack_open,
             commands::icon_pack_close,
             commands::icon_pack_samples,
+            commands::icon_pack_look,
             commands::icon_pack_import,
+            commands::app_icon,
+            resources::commands::stock_open,
+            resources::commands::stock_find,
+            resources::commands::stock_close,
+            resources::commands::stock_from_phone,
+            resources::commands::stock_details,
+            resources::commands::stock_take,
             commands::file_replace,
             commands::files_delete,
             commands::file_rename,

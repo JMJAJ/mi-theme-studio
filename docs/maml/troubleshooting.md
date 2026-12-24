@@ -43,13 +43,14 @@ The preview is a still approximation of the phone's renderer. Known differences:
 
 | On the phone | In the preview |
 | --- | --- |
-| Real time, battery, notifications, music | Frozen sample: battery 82%, nothing unread, no music; the clock is your PC's |
+| Real time, battery, notifications, music | Frozen sample: battery 82%, nothing unread, no music; the clock is your PC's. **Try it out** sets them to whatever you want |
 | Real weather and steps in the still lock-screen preview | Sample values (*Your city*, *Clear*, *18℃*, 6532 steps). Guide → Try it can use Live phone data or an online weather lookup. |
 | Weekday/month names in the phone's language | English |
 | Chinese lunar date letters (`N`, `e`) | Empty |
 | Colour formulas (`@var`, `argb(…)`) | Drawn white |
 | `%.1f` rounds | The value as is |
-| Touch, swipes, unlocking, `marqueeSpeed` | Not simulated (use the **Page** buttons for multi-page lock screens) |
+| Touch, swipes, unlocking, animations | Still. Press **Try it out** to run the layout: tap, swipe, unlock, charge, play music (see [editor.md](editor.md)) |
+| `marqueeSpeed` | Text does not scroll |
 | `rand()` | Always 0.5 |
 | Video, some special elements | Listed in a yellow *… not drawn here* badge |
 

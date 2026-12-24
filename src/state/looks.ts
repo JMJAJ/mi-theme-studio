@@ -38,16 +38,18 @@ export const useLooks = create<EditorState>(() => ({ tile: null, pic: null, with
 interface TextChange {
   colors?: Record<string, string | null>;
   sizes?: Partial<Record<SizeName, number | null>>;
+  /** Any size, as it is written. */
+  dimens?: Record<string, string | null>;
 }
 
-type PartChange = Partial<Record<Mode, TextChange>>;
+export type PartChange = Partial<Record<Mode, TextChange>>;
 
 /**
  * Write values into the two theme_values.xml files of some parts, with
  * pictures along in the same undo step. A dark file is not made just to take
  * something out.
  */
-async function writeParts(parts: Record<string, PartChange>, label: string, extra: { files?: GeneratedFile[]; remove?: string[]; done?: string } = {}): Promise<boolean> {
+export async function writeParts(parts: Record<string, PartChange>, label: string, extra: { files?: GeneratedFile[]; remove?: string[]; done?: string } = {}): Promise<boolean> {
   // Colours still waiting to be saved go first, so undo takes the steps back one by one.
   if (!(await saveColors(true))) return false;
   const now = await currentTexts();
@@ -55,14 +57,15 @@ async function writeParts(parts: Record<string, PartChange>, label: string, extr
   const out: Record<string, string> = {};
   for (const [part, change] of Object.entries(parts)) {
     for (const mode of MODES) {
-      const { colors, sizes } = change[mode] ?? {};
+      const { colors, sizes, dimens } = change[mode] ?? {};
       const path = valuesPath(Object.keys(now.texts), part, mode);
       const before = now.texts[path] ?? '';
       const keeps = (v: unknown) => v !== null && v !== undefined;
-      if (!before && ![...Object.values(colors ?? {}), ...Object.values(sizes ?? {})].some(keeps)) continue;
+      if (!before && ![colors, sizes, dimens].flatMap((values) => Object.values(values ?? {})).some(keeps)) continue;
       let text = before;
       if (colors) text = setValues(text, 'color', colors);
       if (sizes) text = writeSizes(text, sizes);
+      if (dimens) text = setValues(text, 'dimen', dimens);
       if (text !== before) out[path] = text;
     }
   }

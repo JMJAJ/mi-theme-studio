@@ -51,13 +51,16 @@ Everything runs locally. Packages are edited in memory, saves are atomic and bac
 
 - Every part of a theme (wallpapers, lock screen, icons, home screen, status bar, fonts, clocks, sounds, previews) is a visual card built from the theme's own artwork. Open one to browse, replace or add assets. Parts a theme does not have yet are listed below, each with a way to start it.
 - Wallpaper cropping, sound trimming, a nine-patch editor with stretch and padding rulers, and an icon coverage view.
-- **Icon pack import**: turn an Android icon pack (`.apk`) into theme icons without installing it. Take only the icons for the apps on your phone or the whole pack, and optionally recolour line icons or put them on a background. The pack is recorded as the source in the proof of copyright.
+- **New parts from templates**: a lock screen, a 4×2 or 4×3 home clock, an always-on display, or colour files for Settings, Messages, Notes and about 30 other apps. Each is complete as it is and edited like any other part.
+- **Icon pack import**: turn an Android icon pack (`.apk`) into theme icons without installing it. Take the icons for the apps on your phone, for the apps people usually have, or the whole pack, and optionally recolour line icons or put them on a background. A report shows which apps have an icon afterwards. The pack is recorded as the source in the proof of copyright.
+- **Apps without an icon**: choose the plate, shape, frame, size and colours the phone gives every app the theme has no icon for, and see it on sample apps or on a real `.apk`. An icon pack's own plate can be used too.
 - **System screens editor**: change the control center and volume panel on the phone itself. Click a tile, card or slider for its colour, picture and icon in every state, drag the dots for corner roundness, spacing and size, or put a ready-made style (solid, gradient, glass, outline) on all tiles at once. Light and dark mode stay side by side, and every change is one undo step. Notifications, Settings and the other screens can be clicked for their colours and pictures too. Sizes follow HyperOS 3; try them on the phone before you share a theme.
 - **Icons and pictures, found by what they are**: app icons, Settings icons, status bar signs, dial pad keys, tabs, buttons and attachments are listed under the screen they appear on. Drop a picture on the spot where you want it, or add many at once and have them sorted by name (`Messages.png`, `Wi-Fi.png` or the phone's own file name). One picture makes every version the phone asks for: light and dark, signal levels, pressed.
 - **Draw a set**: matching icons for about 170 apps, Settings and the system in your colours, on a plate of your choice or on your own picture. It can leave the icons the theme already has.
 - **Colour scheme**: pick an accent, or take one from the wallpaper, and every system screen gets matching colours that can be read in light and dark mode. Page backgrounds for Settings, Phone and Messages are made from one picture, blurred and veiled so texts stay readable.
 - **Lock screens and clock widgets from scratch**: ready layouts to start from, your own pictures dropped where you want them, motion without code (float, sway, twinkle, rise and more), and falling petals, snow or lanterns.
 - **Colours**: every system and app colour of the theme with its light and dark value side by side. Change one and see it on the phone preview at once, change a main colour everywhere it is used, find colours without a dark value or text that is hard to read, and let the app suggest the missing dark values.
+- **Stock resources**: open an app of your phone (its `.apk`, an unpacked folder, or read from a connected phone) and search every colour, size and picture it has by name, by screen or by colour value. Each one is shown next to your theme's version in light and dark mode, with the layouts and styles that use it. Change it from there, or copy HyperOS's picture as a start: copies are recorded as the source in the proof of copyright. It also lists names in your theme that this version of the app no longer has. No apps come with the editor.
 - `description.xml` form editor that preserves comments, field order and unknown fields.
 - Undo and redo for every change, with a clickable history and a recovery copy of unsaved work.
 - **Theme Mixer**: see the lock screens and icons of several themes side by side, click the ones you want, swap any single app's icon, and check the outcome on a phone before applying it as one undoable, attributed change.
@@ -73,7 +76,7 @@ Everything runs locally. Packages are edited in memory, saves are atomic and bac
 
 - Home and lock screen on a phone frame, at your connected phone's resolution or a preset, following the part you are editing.
 - System screens drawn with the theme's own colours and pictures, in light and dark mode: notifications, control center, volume, home, recents, Settings, Phone, Messages and a chat. Click anything on them to open it in the editor. The texts are samples and the layout is close to HyperOS, not a copy of it.
-- Preview of MAML lock screens, clocks and widgets. It is an approximation, not the phone's runtime.
+- Preview of MAML lock screens, clocks and widgets, and **Try it out**: tap and swipe them, play music, get notifications, change the weather, battery and time, turn the screen off to the always-on display and wake it, then scrub back through everything that happened. It is an approximation, not the phone's runtime.
 - **Generate previews**: the pictures Theme Manager shows for a theme are drawn from its own home, lock and system screens, in light or dark mode and at the time you choose.
 - The MAML Guide's **Try it** page can use live weather from a connected phone, or an online weather lookup when the phone does not share it.
 - Live screen mirroring and screenshots of a connected phone.
@@ -132,10 +135,13 @@ Checks are structural. A clean report does not guarantee that a package installs
 An `.mtz` file is a MIUI / HyperOS theme package (a ZIP archive with nested component archives). Open it in Mi Theme Studio with `Ctrl+O`, edit any part, and save. Untouched parts are written back byte for byte.
 
 **How do I use an Android icon pack on MIUI or HyperOS?**
-Open or create a theme, go to **Design → Icons → Import icon pack…** and choose the pack's `.apk`. Packs with an `appfilter.xml` work, including vector and adaptive icons; tested with Arcticons, Lawnicons and Delta. Moving calendar and clock icons are imported as still pictures, and the pack's mask for apps it does not cover is not used. Applying icons follows the same rules as the rest of the theme (see the next questions). Check the pack's licence before you publish a theme that contains its artwork.
+Open or create a theme, go to **Design → Icons → Import icon pack…** and choose the pack's `.apk`. Packs with an `appfilter.xml` work, including vector and adaptive icons; tested with Arcticons, Lawnicons and Delta. Moving calendar and clock icons are imported as still pictures, and the pack's plate, mask and frame can be taken over for apps it does not cover (tick **Put apps without an icon on the pack’s plate** when importing). Applying icons follows the same rules as the rest of the theme (see the next questions). Check the pack's licence before you publish a theme that contains its artwork.
+
+**How do I find out what a colour or picture is called on my phone?**
+Open **Design → Stock resources** and add the app it belongs to, such as Settings or System UI. Click the place on the phone preview, or search for a word or for a colour picked from a screenshot (`#3482FF`). Themes can only change what an app has a name for, and names differ between HyperOS versions, so use the app from the phone you make the theme for.
 
 **Can I make my own Xiaomi theme from scratch?**
-Yes. `Ctrl+N` creates a new theme, or you can start from a free theme downloaded from the built-in store and change it.
+Yes. `Ctrl+N` creates a new theme and **New part…** on the Design page adds a lock screen, home clock, always-on display or app colours to start from. Or start from a free theme downloaded from the built-in store and change it.
 
 **Does it work with both MIUI and HyperOS themes?**
 It reads and writes the shared `.mtz` format used by MIUI and HyperOS, and warns when a theme was made for a newer system than your phone (`theme_compatibility.xml`).

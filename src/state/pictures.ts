@@ -11,6 +11,7 @@ import { matchPicture, modesOf, versionName, type PictureItem, type PictureVersi
 import { canvasOf, contentBox, decode, fitBox, folderOf, innerOf, makeVersion, paintOver, picturesOf, solidImage, toPng, type Box } from '../lib/pictureMake';
 import type { FileInfo } from '../lib/types';
 import { writeGenerated, type GeneratedFile } from './actions';
+import { draftOf, lookChange, readThemeLook } from './iconLook';
 import { getState, log, toast } from './store';
 
 const MODES: Mode[] = ['light', 'night'];
@@ -22,7 +23,7 @@ const APP_SIZE = 180;
 const filesNow = () => getState().project?.files ?? [];
 const nameOf = (path: string) => path.replace(/\\/g, '/').split('/').pop() ?? path;
 
-const safely = async (label: string, run: () => Promise<boolean>): Promise<boolean> => {
+export const safely = async (label: string, run: () => Promise<boolean>): Promise<boolean> => {
   try {
     return await run();
   } catch (error) {
@@ -279,11 +280,15 @@ export function paintTarget(g: CanvasRenderingContext2D, size: number, target: S
   paintIcon(g, size, { ...style, plate: 'none', scale: 0.62, ink }, item.glyph, ink);
 }
 
-/** Pictures for the apps the theme has no icon for (the plate they stand on and the shape they are cut to), and for folders. */
-function otherApps(files: FileInfo[], style: IconStyle, color: string, backing: CanvasImageSource | null): GeneratedFile[] {
+/** How big the icon of another app is on a plate of this set. */
+const ON_PLATE = 0.68;
+
+/** Files for the apps the theme has no icon for (the plate they stand on, their size on it and the shape they are cut to), and for folders. */
+async function otherApps(files: FileInfo[], style: IconStyle, color: string, backing: ImageBitmap | null): Promise<Change> {
   const size = appIconSize(files);
   const folder = folderOf(files, ICONS, 'light');
   const out: GeneratedFile[] = [];
+  let remove: string[] = [];
   const add = (name: string, w: number, paint: (g: CanvasRenderingContext2D) => void) => {
     const { canvas, g } = canvasOf(w, w);
     paint(g);
@@ -297,13 +302,16 @@ function otherApps(files: FileInfo[], style: IconStyle, color: string, backing: 
   };
   if (style.plate !== 'none') {
     add('icon_pattern', size, (g) => paintIcon(g, size, { ...style, ink: '#00000000' }, 'circle', color, APP_INNER, backing));
-    add('icon_mask', size, (g) => cut(g, size, APP_INNER * 0.68, '#000000', 'squircle'));
+    const theme = await readThemeLook(files);
+    const change = lookChange(files, { ...draftOf(theme), plate: 'theme', placing: { scale: APP_INNER * ON_PLATE, x: 0, y: 0 }, mask: 'icon', maskShape: 'squircle', frame: 'none' }, theme, size);
+    out.push(...change.files);
+    remove = [...change.remove, ...picturesOf(files, ICONS, new Set(['icon_pattern'])).map((f) => f.path).filter((p) => p !== `${folder}icon_pattern.png`)];
   }
   add('icon_folder', size, (g) => cut(g, size, APP_INNER, 'rgba(255, 255, 255, 0.3)'));
   add('icon_folder_light', size, (g) => cut(g, size, APP_INNER, 'rgba(0, 0, 0, 0.12)'));
   add('folder_bg_grid_four_reserved', 440, (g) => cut(g, 440, 1, 'rgba(255, 255, 255, 0.24)', shape === 'circle' || shape === 'flower' || shape === 'hexagon' ? 'squircle' : shape));
   add('folder_bg_grid_four_light_reserved', 440, (g) => cut(g, 440, 1, 'rgba(0, 0, 0, 0.1)', shape === 'circle' || shape === 'flower' || shape === 'hexagon' ? 'squircle' : shape));
-  return out;
+  return { files: out, remove };
 }
 
 export interface SetJob {
@@ -346,7 +354,11 @@ export const applyIconSet = ({ targets, style, palette, backings, missingOnly, o
       }
       count++;
     }
-    if (others && !(missingOnly && known.has('icon_mask'))) all.files.push(...otherApps(files, style, style.colouring === 'one' ? style.main : (palette[0] ?? style.main), backings[0] ?? null));
+    if (others && !(missingOnly && known.has('icon_mask'))) {
+      const plates = await otherApps(files, style, style.colouring === 'one' ? style.main : (palette[0] ?? style.main), backings[0] ?? null);
+      all.files.push(...plates.files);
+      all.remove.push(...plates.remove);
+    }
     if (!all.files.length) {
       toast('info', 'The theme has all of these icons already.');
       return false;

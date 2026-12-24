@@ -12,6 +12,7 @@ import { poseOf, SurfaceFrame, type Picked } from '../views/SurfaceFrame';
 import { useSurfaceModel } from '../views/surfaceModel';
 import { useColors } from '../../state/colors';
 import { useLooks } from '../../state/looks';
+import { pickFromPhone } from '../../state/resourceBrowser';
 import { SURFACES, type SlotId, type SurfaceId } from '../../lib/surfacePreview';
 import { HomeScreen, StatusBar, SystemLockClock, useHomeColors, usePageDots, useWallpaperTone } from '../views/PhoneMock';
 import { TryOnButton } from '../common/TryOnButton';
@@ -71,8 +72,12 @@ function SystemScreen({ box, ratio }: { box: { w: number; h: number }; ratio: nu
   const w = Math.min(Math.max(120, box.w - 72), Math.max(200, box.h - 40) / ratio);
   const slots = model.slots[mode];
   const picked = useMemo(() => new Set<SlotId>(spot ? [spot] : row ? (model.drawn[mode].get(row) ?? []) : []), [spot, row, mode, model.drawn]);
-  // On the Colours page a click finds the colour in the list; anywhere else it opens the screen editor.
+  // On the Colours page a click finds the colour in the list, under Stock resources its name in the app; anywhere else it opens the screen editor.
   const pick = ({ spot: id, tile, pic, within }: Picked) => {
+    if (getState().part === 'stock' && getState().section === 'design') {
+      useColors.setState({ spot: id, row: null });
+      return pickFromPhone(id, pic ?? (tile ? `tile-${tile}` : null));
+    }
     const inList = id && getState().part === 'colors';
     useColors.setState({ spot: id, row: inList ? ((slots[id].color ?? slots[id].lightOnly)?.row ?? null) : null });
     useLooks.setState({ tile: tile ?? null, pic: pic ?? (tile ? `tile-${tile}` : null), within: within ?? null });
@@ -365,7 +370,7 @@ export function PhonePanel() {
     else if (part === 'home' || part === 'wallpapers' || part === 'widgets') setScreen('home');
     else if (part === 'lockscreen') setScreen('lock');
     else if (part === 'previews') setScreen('previews');
-    else if (part === 'colors' || part === 'screens') setScreen('system');
+    else if (part === 'colors' || part === 'screens' || part === 'stock') setScreen('system');
     else if (part && PART_SURFACE[part]) {
       setScreen('system');
       useColors.setState({ surface: PART_SURFACE[part] });

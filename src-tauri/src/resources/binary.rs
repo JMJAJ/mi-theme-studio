@@ -1,8 +1,13 @@
 //! Android's compiled resource formats: binary XML (AXML) and the resource
 //! table (`resources.arsc`). Read-only, bounds-checked, and only as much as
-//! icon packs need. Malformed input yields `None` or missing values, never a panic.
+//! icon packs and the stock resource browser need. Malformed input yields `None`
+//! or missing values, never a panic. Both can also be filled from text files, for
+//! apps that were unpacked by a tool.
 
+use quick_xml::events::{BytesStart, Event};
+use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 const STRING_POOL: u16 = 0x0001;
 const TABLE: u16 = 0x0002;
@@ -15,7 +20,8 @@ const NONE: u32 = u32::MAX;
 /// Nesting deeper than this is not a real drawable.
 const MAX_DEPTH: usize = 64;
 
-pub const TYPE_REFERENCE: u8 = 0x01;
+const TYPE_REFERENCE: u8 = 0x01;
+const TYPE_ATTRIBUTE: u8 = 0x02;
 const TYPE_STRING: u8 = 0x03;
 const TYPE_FLOAT: u8 = 0x04;
 const TYPE_DIMENSION: u8 = 0x05;
@@ -40,15 +46,19 @@ pub enum Value {
     Text(String),
     /// Resource id.
     Reference(u32),
+    /// `?attr/…`: decided by the app's own style, so unknown here.
+    Attribute,
     /// `0xAARRGGBB`
     Color(u32),
     Number(f32),
-    /// Dimension in dp-like units (the unit itself is not kept).
-    Dimension(f32),
+    /// A size and its unit.
+    Dimension(f32, &'static str),
     /// 1.0 = 100 %
     Fraction(f32),
     Int(u32),
 }
+
+const UNITS: [&str; 6] = ["px", "dp", "sp", "pt", "in", "mm"];
 
 /// Fixed-point number of a dimension or fraction.
 fn complex(data: u32) -> f32 {
@@ -59,9 +69,10 @@ fn complex(data: u32) -> f32 {
 fn value(kind: u8, data: u32, strings: &[String]) -> Option<Value> {
     Some(match kind {
         TYPE_REFERENCE => Value::Reference(data),
+        TYPE_ATTRIBUTE => Value::Attribute,
         TYPE_STRING => Value::Text(strings.get(data as usize)?.clone()),
         TYPE_FLOAT => Value::Number(f32::from_bits(data)),
-        TYPE_DIMENSION => Value::Dimension(complex(data)),
+        TYPE_DIMENSION => Value::Dimension(complex(data), UNITS.get((data & 0xf) as usize).copied()?),
         TYPE_FRACTION => Value::Fraction(complex(data)),
         TYPE_FIRST_COLOR..=TYPE_LAST_COLOR => Value::Color(data),
         TYPE_FIRST_INT..=0x1b => Value::Int(data),
@@ -149,6 +160,13 @@ impl Element {
             _ => None,
         }
     }
+    /// The resources this element itself points to.
+    pub fn references(&self) -> impl Iterator<Item = u32> + '_ {
+        self.attributes.iter().filter_map(|(_, v)| match v {
+            Value::Reference(id) => Some(*id),
+            _ => None,
+        })
+    }
     /// This element and everything inside it.
     pub fn walk(&self, visit: &mut impl FnMut(&Element)) {
         visit(self);
@@ -203,23 +221,175 @@ pub fn parse_xml(data: &[u8]) -> Option<Element> {
     None
 }
 
-/// The qualifiers of a resource variant that matter for picking an icon.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A readable XML file as the same elements. `resolve` gives the id of `@type/name`.
+pub fn read_xml(text: &str, resolve: &dyn Fn(&str) -> Option<u32>) -> Option<Element> {
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut stack: Vec<Element> = Vec::new();
+    let element = |tag: &BytesStart| {
+        let name = tag.local_name().as_ref().to_string();
+        let attributes = tag
+            .attributes()
+            .flatten()
+            .filter_map(|a| {
+                let key = a.key.local_name().as_ref().to_string();
+                let text = quick_xml::escape::unescape(&a.value).ok()?.into_owned();
+                let value = typed(&key, &text, resolve);
+                Some((key, value))
+            })
+            .collect();
+        Element { name, attributes, children: Vec::new() }
+    };
+    let close = |stack: &mut Vec<Element>, done: Element| match stack.last_mut() {
+        Some(parent) => {
+            parent.children.push(done);
+            None
+        }
+        None => Some(done),
+    };
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(tag) => {
+                if stack.len() >= MAX_DEPTH {
+                    return None;
+                }
+                stack.push(element(&tag));
+            }
+            Event::Empty(tag) => {
+                if let Some(root) = close(&mut stack, element(&tag)) {
+                    return Some(root);
+                }
+            }
+            Event::End(_) => {
+                let done = stack.pop()?;
+                if let Some(root) = close(&mut stack, done) {
+                    return Some(root);
+                }
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// What a compiled file would hold for a written attribute.
+fn typed(key: &str, text: &str, resolve: &dyn Fn(&str) -> Option<u32>) -> Value {
+    if matches!(key, "package" | "versionName" | "name" | "pathData") {
+        return Value::Text(text.to_string());
+    }
+    let word = match (key, text) {
+        ("shape", "rectangle") | ("type", "linear") => Some(0),
+        ("shape", "oval") | ("type", "radial") | ("fillType", "evenOdd") | ("tileMode", "repeat") | ("strokeLineCap" | "strokeLineJoin", "round") => Some(1),
+        ("type", "sweep") | ("tileMode", "mirror") | ("strokeLineCap", "square") | ("strokeLineJoin", "bevel") => Some(2),
+        _ => None,
+    };
+    word.map(Value::Int).or_else(|| written(text, resolve)).unwrap_or_else(|| Value::Text(text.to_string()))
+}
+
+/// A colour, size, number or reference as it is written in an XML file.
+pub fn written(text: &str, resolve: &dyn Fn(&str) -> Option<u32>) -> Option<Value> {
+    let text = text.trim();
+    if let Some(target) = text.strip_prefix('@') {
+        return resolve(target.trim_start_matches(['+', '*'])).map(Value::Reference);
+    }
+    if text.starts_with('?') {
+        return Some(Value::Attribute);
+    }
+    if let Some(hex) = text.strip_prefix('#') {
+        let full: String = if hex.len() < 5 { hex.chars().flat_map(|c| [c, c]).collect() } else { hex.to_string() };
+        let color = u32::from_str_radix(&full, 16).ok()?;
+        return match full.len() {
+            6 => Some(Value::Color(0xff00_0000 | color)),
+            8 => Some(Value::Color(color)),
+            _ => None,
+        };
+    }
+    let end = text.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))).unwrap_or(text.len());
+    let number: f32 = text[..end].parse().ok()?;
+    match &text[end..] {
+        "" => Some(Value::Number(number)),
+        "dip" => Some(Value::Dimension(number, "dp")),
+        "%" | "%p" => Some(Value::Fraction(number / 100.0)),
+        unit => UNITS.iter().find(|u| **u == unit).map(|u| Value::Dimension(number, u)),
+    }
+}
+
+/// The qualifiers of a resource variant that matter for picking the one a phone shows.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Config {
     /// 0 = unspecified, 0xfffe = any density, 0xffff = no density
     pub density: u16,
     pub sdk: u16,
     pub night: bool,
-    /// Locale, orientation, ... set: a special case, never the default look.
+    /// For a language, a large screen, a car, ...: a special case, never the default look.
     pub special: bool,
 }
 
 pub const ANY_DENSITY: u16 = 0xfffe;
+pub const NO_DENSITY: u16 = 0xffff;
+/// Screens this wide (dp) are tablets and unfolded phones.
+const LARGE: u16 = 500;
+
+impl Config {
+    /// From the end of a folder's name: `night-xxhdpi-v31` of `drawable-night-xxhdpi-v31`.
+    pub fn from_folder(qualifiers: &str) -> Self {
+        let mut config = Self::default();
+        for word in qualifiers.split('-').filter(|w| !w.is_empty()) {
+            let number = |prefix: &str, suffix: &str| word.strip_prefix(prefix)?.strip_suffix(suffix)?.parse::<u16>().ok();
+            match word {
+                "night" => config.night = true,
+                "notnight" | "ldltr" | "long" | "notlong" | "normal" | "small" => {}
+                "ldpi" => config.density = 120,
+                "mdpi" => config.density = 160,
+                "tvdpi" => config.density = 213,
+                "hdpi" => config.density = 240,
+                "xhdpi" => config.density = 320,
+                "nxhdpi" => config.density = 440,
+                "xxhdpi" => config.density = 480,
+                "xxxhdpi" => config.density = 640,
+                "anydpi" => config.density = ANY_DENSITY,
+                "nodpi" => config.density = NO_DENSITY,
+                _ => {
+                    if let Some(density) = number("", "dpi") {
+                        config.density = density;
+                    } else if let Some(sdk) = number("v", "") {
+                        config.sdk = sdk;
+                    } else if let Some(width) = number("sw", "dp").or_else(|| number("w", "dp")).or_else(|| number("h", "dp")) {
+                        config.special |= width >= LARGE;
+                    } else {
+                        config.special = true;
+                    }
+                }
+            }
+        }
+        config
+    }
+}
+
+/// Which look is asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// Day mode on any Android version: how icon packs are read.
+    Plain,
+    /// Day mode on a phone of today.
+    Light,
+    /// Dark mode on a phone of today.
+    Night,
+}
+
+impl Mode {
+    /// Variants that fit best come first.
+    pub fn order(self, c: &Config) -> (bool, bool, Reverse<u16>) {
+        (c.special, c.night != (self == Mode::Night), Reverse(c.sdk))
+    }
+}
 
 #[derive(Default)]
 pub struct Table {
     values: HashMap<u32, Vec<(Config, Value)>>,
     names: HashMap<(String, String), u32>,
+    /// Styles: what their items point to.
+    styles: HashMap<u32, Vec<u32>>,
+    labels: OnceLock<HashMap<u32, (String, String)>>,
 }
 
 impl Table {
@@ -267,8 +437,17 @@ impl Table {
             density: short(14),
             sdk: short(24),
             night: field(29, 1).is_some_and(|b| b[0] & 0x30 == 0x20),
-            special: field(4, 8).is_some_and(|b| b.iter().any(|x| *x != 0)) || field(12, 1).is_some_and(|b| b[0] != 0),
+            // Operator and language, orientation, large screens, right to left, cars and televisions.
+            special: field(4, 8).is_some_and(|b| b.iter().any(|x| *x != 0))
+                || field(12, 1).is_some_and(|b| b[0] != 0)
+                || field(28, 1).is_some_and(|b| b[0] & 0x0f > 2 || b[0] & 0xc0 == 0x80)
+                || field(29, 1).is_some_and(|b| b[0] & 0x0f > 1)
+                || [30, 32, 34].iter().any(|at| short(*at) >= LARGE),
         };
+        // Texts in every language fill most of a system app's table, and nothing here shows them.
+        if config.special && type_name == "string" {
+            return Some(());
+        }
         for i in 0..count {
             let (index, offset) = if flags & 1 != 0 {
                 let Some(at) = u16_at(chunk, header + i * 4) else { break };
@@ -286,9 +465,20 @@ impl Table {
                     Some(o) => (i, o as usize),
                 }
             };
-            let Some((key, value)) = entry(chunk, start.checked_add(offset)?, strings) else { continue };
+            let at = start.checked_add(offset)?;
             let id = package << 24 | (type_id as u32) << 16 | (index as u32 & 0xffff);
-            self.values.entry(id).or_default().push((config, value));
+            let key = match entry(chunk, at, strings) {
+                Some((key, value)) => {
+                    self.values.entry(id).or_default().push((config, value));
+                    key
+                }
+                None if type_name == "style" => {
+                    let Some((key, mut items)) = bag(chunk, at) else { continue };
+                    self.styles.entry(id).or_default().append(&mut items);
+                    key
+                }
+                None => continue,
+            };
             if let Some(name) = keys.get(key) {
                 self.names.entry((type_name.clone(), name.clone())).or_insert(id);
             }
@@ -300,24 +490,77 @@ impl Table {
         self.names.get(&(kind.to_string(), name.to_string())).copied()
     }
 
+    /// The id of a resource, a new one when it has none yet.
+    pub fn id_or_new(&mut self, kind: &str, name: &str) -> u32 {
+        let next = 0x7f00_0000 | self.names.len() as u32;
+        *self.names.entry((kind.to_string(), name.to_string())).or_insert(next)
+    }
+
+    /// Adds a variant of a resource that was read from a text file or a folder.
+    pub fn add(&mut self, id: u32, config: Config, value: Value) {
+        self.values.entry(id).or_default().push((config, value));
+    }
+
+    /// The names of every resource of a kind (`color`, `drawable`, ...), with their ids.
+    pub fn all<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a str, u32)> {
+        self.names.iter().filter(move |((k, _), _)| k == kind).map(|((_, name), id)| (name.as_str(), *id))
+    }
+
+    /// Kind and name of an id.
+    pub fn label(&self, id: u32) -> Option<(&str, &str)> {
+        let labels = self.labels.get_or_init(|| self.names.iter().map(|(name, id)| (*id, name.clone())).collect());
+        labels.get(&id).map(|(kind, name)| (kind.as_str(), name.as_str()))
+    }
+
+    /// Every style with the resources its items point to.
+    pub fn styles(&self) -> impl Iterator<Item = (u32, &[u32])> {
+        self.styles.iter().map(|(id, items)| (*id, items.as_slice()))
+    }
+
     /// Every variant of a resource, in file order.
     pub fn variants(&self, id: u32) -> &[(Config, Value)] {
         self.values.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    /// The plain look of a simple resource (string, colour, ...): references are
-    /// followed, and day mode on the oldest Android version is preferred.
-    pub fn simple(&self, id: u32) -> Option<&Value> {
+    /// The value of a simple resource (string, colour, ...) that fits best, a reference as it is.
+    /// Icon packs are read as the oldest Android version would.
+    pub fn pick(&self, id: u32, mode: Mode) -> Option<&Value> {
+        let variants = self.variants(id).iter();
+        let (_, value) = match mode {
+            Mode::Plain => variants.min_by_key(|(c, _)| (c.special, c.night, c.sdk)),
+            _ => variants.min_by_key(|(c, _)| mode.order(c)),
+        }?;
+        Some(value)
+    }
+
+    /// The same with references followed.
+    pub fn simple(&self, id: u32, mode: Mode) -> Option<&Value> {
         let mut id = id;
         for _ in 0..8 {
-            let (_, value) = self.variants(id).iter().min_by_key(|(c, _)| (c.special, c.night, c.sdk))?;
-            match value {
+            match self.pick(id, mode)? {
                 Value::Reference(next) => id = *next,
                 other => return Some(other),
             }
         }
         None
     }
+}
+
+/// A style: (key index, the resources it points to).
+fn bag(chunk: &[u8], at: usize) -> Option<(usize, Vec<u32>)> {
+    let size = u16_at(chunk, at)? as usize;
+    if u16_at(chunk, at + 2)? & 0x09 != 0x01 {
+        return None;
+    }
+    let count = u32_at(chunk, at + 12)? as usize;
+    let mut items: Vec<u32> = Vec::new();
+    for i in 0..count.min(chunk.len() / 12) {
+        let item = at + size + i * 12;
+        if u8_at(chunk, item + 7)? == TYPE_REFERENCE {
+            items.push(u32_at(chunk, item + 8)?);
+        }
+    }
+    Some((u32_at(chunk, at + 4)? as usize, items))
 }
 
 /// A simple entry: (key index, value). Bags (styles, arrays) are skipped.

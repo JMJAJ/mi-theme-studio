@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "mi-theme-studio"
-version = "0.6.15"
+version = "0.6.16"
 dependencies = [
  "getrandom 0.4.3",
  "image",

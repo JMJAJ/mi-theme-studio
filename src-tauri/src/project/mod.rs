@@ -600,12 +600,15 @@ impl Project {
 
     /// Write files made in the app over what is there, making the component
     /// archives they belong in, and take `remove` out in the same undo step.
+    /// `credit` says whose they are when they are not the user's own.
     pub fn write_generated(
         &mut self,
         items: Vec<(String, Vec<u8>)>,
         remove: &[String],
         label: &str,
+        credit: Option<Credit>,
     ) -> AppResult<BulkResult> {
+        let credit = credit.map(Arc::new);
         self.transact(label, |tx| {
             let mut result = BulkResult::default();
             for path in remove {
@@ -634,6 +637,9 @@ impl Project {
                     }
                 };
                 tx.set(&path, Some(Blob::new(data, compression)));
+                if credit.is_some() {
+                    tx.set_credit(&path, credit.clone());
+                }
                 result.written.push(path);
             }
             Ok(result)

@@ -134,7 +134,30 @@ In **Guide → Try it → Live**, the internet fallback uses these English label
 | Snow showers | 85, 86 |
 | Thunderstorm | 95 and above |
 
-The Live fallback also groups those conditions into rough icon categories: `weather_type` 0 = clear, 1 = cloudy, 2 = rain or drizzle, 3 = snow, 4 = thunderstorm, 5 = fog. This small mapping applies to the Guide's internet fallback only. Xiaomi Weather supplies its own `weather_type` number; treat that as a provider value, not a universal condition code. For a phone theme, use the icon numbering and image set that match the Weather app or an existing theme.
+`weather_type` is the condition as a number, which themes use to pick a picture. Xiaomi themes read these numbers (taken from the layouts of existing themes; not checked against every version of the Weather app):
+
+| Number | Weather |
+| --- | --- |
+| 0, 1, 2 | clear, cloudy, overcast |
+| 3 | fog |
+| 4, 5, 6 | rainstorm, strongest first |
+| 7, 8 | thunderstorm, shower |
+| 9, 10, 11 | heavy, moderate, light rain |
+| 12 | sleet |
+| 13, 14 | snowstorm, snow shower |
+| 15, 16, 17 | heavy, moderate, light snow |
+| 18, 19, 20, 21, 23 | sandstorm and dust |
+| 22 | hail |
+| 24 | haze |
+
+You rarely need 25 pictures. Bring the numbers down to a few first, and give anything unknown a picture too:
+
+```xml
+<Var name="weather_pic" expression="ifelse(#weather_type{=3,#weather_type,#weather_type{=11,4,#weather_type{=17,13,#weather_type{=23,18,0)"/>
+<Image x="540" y="880" align="center" w="120" h="120" srcExp="'weather/'+int(#weather_pic)+'.png'"/>
+```
+
+That needs `0.png` to `3.png`, `4.png` (rain), `13.png` (snow) and `18.png` (dust and hail). Live and the weathers you can pick while [trying a layout out](editor.md#try-it-out) use the same numbers.
 
 ### Live weather in the Guide
 
@@ -212,7 +235,7 @@ To pick a value from a fixed list by a number, for example your own weekday name
 On a tap, inside a `<Button>`:
 
 ```xml
-<Var name="page" expression="0"/>
+<Var name="page" expression="0" const="true"/>
 <Button x="0" y="1200" w="1080" h="400">
     <Triggers>
         <Trigger action="up">
@@ -224,9 +247,20 @@ On a tap, inside a `<Button>`:
 <Group visibility="eq(#page,1)"> … </Group>
 ```
 
+`const="true"` matters here. Without it the phone works the formula out again on every frame, so `page` is back at 0 right after the tap. (Leaving the `<Var>` out works too: a variable nobody declared starts at 0.)
+
 This is how multi-page lock screens work. The editor finds the variable a `<Button>` changes and that switches groups with `visibility="eq(#page,N)"` (or `#page==N`), and shows one **Page** button per value. A page only counts when its groups hold a real screenful (about 8 pieces or more), so small toggles don't become pages.
 
-The preview runs `init` and `resume` commands as if the screen woke a while ago, and fills weather and steps binders; taps aren't simulated (use the Page buttons).
+While you edit, the preview shows the screen as if it woke a while ago: `init` and `resume` commands have run, and weather and steps are filled in. To see taps, swipes, delays and notifications at work, press [**Try it out**](editor.md#try-it-out).
+
+### Several values under one name
+
+```xml
+<Var name="box" type="number[]" values="60,36,110,110" const="true"/>
+<Image x="#box[0]" y="#box[1]" w="#box[2]" h="#box[3]" src="icon.png"/>
+```
+
+`type="string[]"` holds words (`values="'Mon','Tue'"`), `#box.length` is how many there are, and a command changes one of them with `index`: `<VariableCommand name="box" type="number[]" index="0" expression="80"/>`.
 
 ## Theme settings (config.xml)
 
@@ -246,6 +280,6 @@ A `config.xml` next to `manifest.xml` declares settings people can change in The
 <Text textExp="'Hi, '+@my_name" .../>
 ```
 
-`'Hi, '+@name` shows **Hi, Alex**. The preview uses each setting's `default`.
+`'Hi, '+@name` shows **Hi, Alex**. The preview uses each setting's `default`; change them under **Try it out → The theme's own settings**.
 
 Next: [Position, size and style →](layout.md)

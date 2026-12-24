@@ -42,7 +42,7 @@ Shortcut: **Inventory → Weather** adds a ready-made weather card with its bind
 <Image x="540" y="880" align="center" w="120" h="120" srcExp="'weather/'+#weather_type+'.png'" visibility="#has_weather"/>
 ```
 
-Make one picture per condition number (`weather/0.png`, `weather/1.png`, …).
+Make one picture per condition number (`weather/0.png`, `weather/1.png`, …). [What the numbers mean](variables.md#weather-words-and-condition-numbers), and how to get by with a handful of pictures.
 
 ### Greeting by time of day
 

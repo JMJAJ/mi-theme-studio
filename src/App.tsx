@@ -19,6 +19,7 @@ import { Inspector } from './components/inspector/Inspector';
 import { Dock } from './components/dock/Dock';
 import { DialogHost, Toasts } from './components/dialogs/Dialogs';
 import { SwapHost, openSwap } from './components/views/SwapPart';
+import { ComponentTemplateHost } from './components/views/ComponentTemplateDialog';
 import { ThemeMixerHost } from './components/views/ThemeMixer';
 import { IconMakerHost } from './components/views/IconMaker';
 import { BackdropHost } from './components/views/Backdrop';
@@ -424,6 +425,7 @@ export function App() {
         <SwapHost />
         <PreviewHost />
         <ThemeMixerHost />
+        <ComponentTemplateHost />
         <IconMakerHost />
         <BackdropHost />
         <WallpaperCropHost />

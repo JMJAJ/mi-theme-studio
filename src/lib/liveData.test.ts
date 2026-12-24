@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { liveColumns, liveVars, phoneClock, phoneColumns, phoneHasWeather, phoneVars, placeFromIpapi, placeFromIpwho, weatherFromOpenMeteo, weatherWords, windLevel } from './liveData';
+import { liveColumns, liveVars, phoneClock, phoneColumns, phoneHasWeather, phoneVars, placeFromIpapi, placeFromIpwho, weatherFromOpenMeteo, weatherType, weatherWords, windLevel } from './liveData';
 import type { PhoneLiveState } from './types';
 
 describe('live data', () => {
@@ -26,12 +26,14 @@ describe('live data', () => {
     expect(c.tmphighs).toEqual(['19', '21']);
     expect(c.weathernamesfrom).toEqual(['Rain', 'Partly cloudy']);
     expect(c.wind).toEqual(['3']);
+    expect(c.weather_type).toEqual(['11', '1']);
     expect(liveVars(d)).toMatchObject({ weather_description: 'Rain', weather_temperature: '18℃', weather_temp: 18, weather_city: 'Lisbon' });
   });
 
   it('names weather codes and wind levels', () => {
     expect(weatherWords(0)).toBe('Clear');
     expect(weatherWords(95)).toBe('Thunderstorm');
+    expect([0, 2, 3, 48, 63, 67, 75, 81, 86, 96].map(weatherType)).toEqual([0, 1, 2, 3, 10, 12, 15, 8, 14, 7]);
     expect(windLevel(0)).toBe(0);
     expect(windLevel(30)).toBe(5);
   });

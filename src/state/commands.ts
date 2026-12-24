@@ -5,6 +5,7 @@ import {
   Archive,
   FileArchive,
   LogIn,
+  PackageOpen,
   LogOut,
   BookOpen,
   Bot,
@@ -45,6 +46,8 @@ import {
 import * as A from './actions';
 import { exportProof, signIn as signInToDesigner, signOut as signOutOfDesigner, startPublishing } from './publish';
 import { openGuide } from './guide';
+import { openNewPart } from './newPart';
+import { openStock } from './resourceBrowser';
 import { DEFAULT_LAYOUT, getState, setState, updateLayout, type StoreState } from './store';
 import { parentOf } from '../lib/paths';
 import { resetZoom, zoomIn, zoomOut } from './zoom';
@@ -148,7 +151,9 @@ export const COMMANDS: Command[] = [
   // Project
   { id: 'project.details', group: 'Project', label: 'Theme details', icon: Info, enabled: hasProject, run: () => A.openSingleton('info') },
   { id: 'project.addFiles', group: 'Project', label: 'Add files…', icon: Plus, enabled: hasProject, run: () => A.addFilesDialog(targetFolder()) },
-  { id: 'project.newComponent', group: 'Project', label: 'New component archive…', icon: Archive, enabled: hasProject, run: () => A.createContainer() },
+  { id: 'project.stock', group: 'Project', label: "Stock resources of the phone's apps", icon: PackageOpen, enabled: hasProject, run: () => openStock() },
+  { id: 'project.newPart', group: 'Project', label: 'New part from a template…', icon: FilePlus2, enabled: hasProject, run: () => openNewPart() },
+  { id: 'project.newComponent', group: 'Project', label: 'New empty component archive…', icon: Archive, enabled: hasProject, run: () => A.createContainer() },
   { id: 'project.validate', group: 'Project', label: 'Validate package', shortcut: 'Ctrl+Shift+B', icon: ListChecks, enabled: hasProject, run: () => { void A.runValidation(false); updateLayout({ dock: true }); setState({ dockTab: 'problems' }); }, global: true },
   { id: 'project.build', group: 'Project', label: 'Build & export', icon: FileDown, enabled: hasProject, run: () => A.openSingleton('build') },
   { id: 'project.exportProof', group: 'Project', label: 'Export proof of copyright…', icon: FileArchive, enabled: hasProject, run: () => void exportProof() },
@@ -207,7 +212,7 @@ export const MENUS: { label: string; items: MenuEntry[] }[] = [
   { label: 'Edit', items: ['edit.undo', 'edit.redo', '-', 'edit.rename', 'edit.duplicate', 'edit.move', 'edit.delete', '-', 'edit.findInFiles', 'edit.goToFile', 'edit.palette'] },
   { label: 'Go', items: ['go.design', 'go.files', 'go.store', 'go.phone', 'go.check', 'go.library', 'go.guide'] },
   { label: 'View', items: ['view.phone', 'view.sidebar', 'view.inspector', 'view.dock', '-', 'view.problems', 'view.output', 'view.adbLog', 'view.history', '-', 'view.zoomIn', 'view.zoomOut', 'view.zoomReset', '-', 'view.resetLayout'] },
-  { label: 'Project', items: ['project.details', 'project.addFiles', 'project.newComponent', '-', 'project.validate', 'project.build'] },
+  { label: 'Project', items: ['project.details', 'project.addFiles', 'project.newPart', 'project.newComponent', '-', 'project.stock', '-', 'project.validate', 'project.build'] },
   { label: 'Tools', items: ['tools.catalog', '-', 'tools.settings'] },
   { label: 'Device', items: ['device.manager', 'device.refresh', '-', 'device.screenshot', 'device.mirror', 'device.send', '-', 'device.restart', 'device.locate'] },
   { label: 'Window', items: ['window.dashboard', 'window.preview', 'device.manager', 'project.build', '-', 'window.nextTab', 'window.prevTab', 'window.closeTab', 'window.closeAll'] },

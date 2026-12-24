@@ -54,6 +54,7 @@ pub const LIMITATIONS: &[&str] = &[
 const ARCHIVE_COMPONENTS: &[&str] = &[
     "icons",
     "lockscreen",
+    "aod",
     "com.android.systemui",
     "framework-res",
     "framework-miui-res",

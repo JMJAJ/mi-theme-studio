@@ -1,7 +1,7 @@
 // Typed wrappers over the native commands. All file system, archive and
 // device work happens in Rust; the UI only calls these.
 import { invoke } from '@tauri-apps/api/core';
-import type { DeviceApp, IconPackImport, IconPackInfo, IconPackStyle, TryOnResult, ConvertResult,
+import type { AppIcon, DeviceApp, IconPackImport, IconPackInfo, IconPackLook, IconPackStyle, LookChoice, TryOnResult, ConvertResult,
   LicenceReport,
   LocalImageData, LocalImageListing, TerminalResult,
   LicenseOutcome,
@@ -46,6 +46,9 @@ import type { DeviceApp, IconPackImport, IconPackInfo, IconPackStyle, TryOnResul
   Settings,
   Slot,
   TextFile,
+  StockDetails,
+  StockFound,
+  StockOpened,
   ValidationReport, StorePart, ProductKind, PhoneLiveState, AiSettings, AiSettingsPatch, AiProxyDetection, AiChatReply, AiCliStatus } from './types';
 
 export class ApiError extends Error {
@@ -121,8 +124,19 @@ export const api = {
   iconPackClose: () => call<void>('icon_pack_close'),
   iconPackSamples: (path: string, packages: string[], style: IconPackStyle) =>
     call<{ path: string; data: number[] }[]>('icon_pack_samples', { path, packages, style }),
-  iconPackImport: (path: string, folder: string, packages: string[], style: IconPackStyle) =>
-    call<IconPackImport>('icon_pack_import', { path, folder, packages, style }),
+  iconPackLook: (path: string) => call<IconPackLook | null>('icon_pack_look', { path }),
+  iconPackImport: (path: string, folder: string, packages: string[], style: IconPackStyle, look: LookChoice | null) =>
+    call<IconPackImport>('icon_pack_import', { path, folder, packages, style, look }),
+  appIcon: (path: string) => call<AppIcon>('app_icon', { path }),
+  /** Reads an app (.apk) or the folder one was unpacked into. */
+  stockOpen: (path: string) => call<StockOpened>('stock_open', { path }),
+  stockFind: (folder: string) => call<StockFound[]>('stock_find', { folder }),
+  stockClose: (packageName: string, path: string) => call<void>('stock_close', { package: packageName, path }),
+  stockFromPhone: (serial: string, packageName: string, opId: string) => call<StockOpened>('stock_from_phone', { serial, package: packageName, opId }),
+  stockDetails: (packageName: string, kind: string, name: string) => call<StockDetails>('stock_details', { package: packageName, kind, name }),
+  /** Copies pictures of an app into the theme with their source, in place of `remove`. */
+  stockTake: (packageName: string, items: { name: string; night: boolean; folder: string }[], remove: string[], label: string) =>
+    call<BulkResponse & { failed: string[] }>('stock_take', { package: packageName, items, remove, label }),
   fileReplace: (path: string, source: string) => call<ProjectSnapshot>('file_replace', { path, source }),
   filesDelete: (paths: string[]) => call<ProjectSnapshot>('files_delete', { paths }),
   fileRename: (path: string, newName: string) => call<PathsResponse>('file_rename', { path, newName }),
@@ -403,6 +417,9 @@ const RESOURCE_BASE =
 export function resourceUrl(slot: Slot, path: string, rev: number): string {
   return `${RESOURCE_BASE}/${slot}/${encodeURIComponent(path)}?v=${rev}`;
 }
+
+/** A picture of an app in the stock resource browser. */
+export const stockUrl = (packageName: string, mode: 'light' | 'night', name: string, stamp: number) => `${RESOURCE_BASE}/stock/${encodeURIComponent(packageName)}/${mode}/${encodeURIComponent(name)}?v=${stamp}`;
 
 export function screenshotUrl(id: number): string {
   return `${RESOURCE_BASE}/shot/${id}`;

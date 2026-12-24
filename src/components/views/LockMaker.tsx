@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CloudSnow, Images, Loader2, Repeat, Wallpaper as WallpaperIcon } from 'lucide-react';
 import { errorMessage, resourceUrl } from '../../lib/api';
+import { layoutTemplates, type DrawnPart, type LayoutTemplate } from '../../lib/componentTemplates';
 import { FLOCK_SHAPES, paintShape, type ShapeId } from '../../lib/flockShapes';
-import { LOCK_STARTERS, WIDGET_STARTERS, type LockStarter } from '../../lib/lockStarters';
 import { FIRST_FLOCK, firstMotion, flockXml, MOTIONS, motionKind, readMotion, type Flock, type Motion } from '../../lib/mamlMotion';
+import { NOTICES, RESTING_PHONE, type PhoneState } from '../../lib/mamlStatePresets';
 import { canvasOf, toPng } from '../../lib/pictureMake';
 import type { FileInfo } from '../../lib/types';
 import * as A from '../../state/actions';
+import { addLayout } from '../../state/newPart';
 import { pickPicture, pickPictures } from '../../state/looks';
 import { readSource } from '../../state/pictures';
 import { toast, useStore } from '../../state/store';
@@ -20,12 +22,26 @@ import { findWallpaper } from './PreviewView';
 
 const NONE: FileInfo[] = [];
 
+export const isDrawnPart = (id: string): id is DrawnPart => id === 'lockscreen' || id === 'widgets' || id === 'aod';
+
 const localFile = (path: string): FileInfo => ({ path, size: 0, kind: 'image', component: 'lockscreen', format: null, width: null, height: null, ninePatch: false, density: null, status: 'unchanged' as FileInfo['status'], rev: 0, compression: 'stored' });
 
-/** A lock screen drawn from its text over the theme's wallpaper. `pictures` are ones not in the theme yet: name → address. */
-function LockSketch({ xml, width, font, playing = false, pictures }: { xml: string; width: number; font?: string; playing?: boolean; pictures?: Map<string, string> }) {
+/** The switches of an always-on display as a new one has them, and something for its icons to show. */
+const AOD_ON: [string, number][] = [
+  ['battery_enable', 1],
+  ['notification_enable', 1],
+];
+const AOD_PHONE: PhoneState = { ...RESTING_PHONE, notices: NOTICES.slice(0, 3) };
+
+/**
+ * A layout drawn from its text: a lock screen or home clock over the theme's
+ * wallpaper, an always-on display on black. `pictures` are ones not in the
+ * theme yet: name → address. `dir` tells a clock's size (clock_3x4!/).
+ */
+export function LockSketch({ xml, width, font, playing = false, pictures, dir = '' }: { xml: string; width: number; font?: string; playing?: boolean; pictures?: Map<string, string>; dir?: string }) {
   const files = useStore((s) => s.project?.files) ?? NONE;
   const lock = !xml.includes('<Clock ');
+  const aod = xml.includes('<Aod ');
   const wallpaper = useMemo(() => findWallpaper(files, lock), [files, lock]);
   const [t, setT] = useState(0);
   useEffect(() => {
@@ -50,8 +66,9 @@ function LockSketch({ xml, width, font, playing = false, pictures }: { xml: stri
   const local = useMemo(() => new Map([...(pictures?.keys() ?? [])].map((p) => [p, localFile(p)])), [pictures]);
   const scene = buildScene(parsed.doc, parsed.ord, {
     phone: 20 / 9,
-    dir: '',
+    dir,
     files: local,
+    ...(aod ? { config: AOD_ON, state: AOD_PHONE } : {}),
     // The wallpaper is in the theme; only the new pictures have an address of their own.
     wallpaper,
     wallpaperSlot: 'main',
@@ -62,7 +79,7 @@ function LockSketch({ xml, width, font, playing = false, pictures }: { xml: stri
   });
   const k = width / scene.w;
   return (
-    <div className="lm-phone" style={{ width, height: scene.h * k, ...(lock ? {} : homeBehind(wallpaper, width)) }}>
+    <div className="lm-phone" style={{ width, height: scene.h * k, ...(aod ? { background: '#000' } : lock ? {} : homeBehind(wallpaper, width)) }}>
       <MamlCanvas scene={scene} scale={k} font={font} />
     </div>
   );
@@ -73,41 +90,45 @@ export function homeBehind(wallpaper: FileInfo | undefined, width: number): Reac
   return wallpaper ? { background: `#14161c url("${resourceUrl('main', wallpaper.path, wallpaper.rev)}") 50% ${-Math.round(clockWidgetBox(width, (width * 20) / 9).top)}px / cover no-repeat`, backgroundSize: `${width}px auto` } : {};
 }
 
-/** Shown while the theme has no lock screen layout, or no home screen clock: pick one to start from. */
-export function LockStarters({ font, widget = false }: { font?: string; widget?: boolean }) {
+const START: Record<DrawnPart, { title: string; text: string; width: number }> = {
+  lockscreen: { title: 'Start a lock screen', text: 'Without one the phone shows its own clock over your wallpaper. Every piece of these can be moved, restyled or removed afterwards.', width: 170 },
+  widgets: { title: 'Start a home screen clock', text: 'The 4×2 clock people put on top of their home screen. Every piece can be moved, restyled or removed afterwards, and your own pictures added.', width: 290 },
+  aod: { title: 'Start an always-on display', text: 'What the phone shows with its screen off, for phones that have one. Every piece can be moved, restyled or removed afterwards. The more of it stays black, the less battery it takes.', width: 170 },
+};
+/** How wide a layout of a part is drawn on its card. */
+export const sketchWidth = (part: DrawnPart) => START[part].width;
+
+/** Shown while the theme has no layout for a part that is drawn: pick one to start from. */
+export function LockStarters({ font, part }: { font?: string; part: DrawnPart }) {
   const [busy, setBusy] = useState(false);
-  const use = async (s: LockStarter) => {
+  const { title, text, width } = START[part];
+  const use = async (t: LayoutTemplate) => {
     setBusy(true);
-    const path = widget ? 'clock_2x4!/manifest.xml' : 'lockscreen!/advance/manifest.xml';
-    await A.writeGenerated([{ path, bytes: new TextEncoder().encode(s.xml) }], `${widget ? 'Home clock' : 'Lock screen'}: ${s.label}`, `${s.label}: click any piece to change it`);
+    await addLayout(part, t);
     setBusy(false);
   };
   return (
-    <div className={`lm-start ${widget ? 'is-widget' : ''}`}>
+    <div className={`lm-start ${part === 'widgets' ? 'is-widget' : ''}`}>
       <header>
-        <h2>{widget ? 'Start a home screen clock' : 'Start a lock screen'}</h2>
-        <p className="muted">
-          {widget
-            ? 'The 4×2 clock people put on top of their home screen. Every piece can be moved, restyled or removed afterwards, and your own pictures added.'
-            : 'Without one the phone shows its own clock over your wallpaper. Every piece of these can be moved, restyled or removed afterwards.'}
-        </p>
+        <h2>{title}</h2>
+        <p className="muted">{text}</p>
         <div className="se-btns">
-          {!widget && (
+          {part === 'lockscreen' && (
             <button className="btn btn-sm" onClick={() => void changeLockWallpaper()}>
               <WallpaperIcon /> Lock wallpaper…
             </button>
           )}
-          <button className="btn btn-sm" onClick={() => openSwap({ part: widget ? 'widgets' : 'lockscreen' })}>
+          <button className="btn btn-sm" onClick={() => openSwap({ part })}>
             <Repeat /> Take one from another theme…
           </button>
         </div>
       </header>
       <div className="lm-grid">
-        {(widget ? WIDGET_STARTERS : LOCK_STARTERS).map((s) => (
-          <button key={s.id} className="lm-card" disabled={busy} onClick={() => void use(s)}>
-            <LockSketch xml={s.xml} width={widget ? 290 : 170} font={font} />
-            <strong>{s.label}</strong>
-            <span className="faint">{s.hint}</span>
+        {layoutTemplates(part).map((t) => (
+          <button key={t.id} className="lm-card" disabled={busy} onClick={() => void use(t)}>
+            <LockSketch xml={t.xml} width={width} font={font} />
+            <strong>{t.label}</strong>
+            <span className="faint">{t.hint}</span>
           </button>
         ))}
       </div>

@@ -19,9 +19,19 @@ class El extends Node_ {
   get children() {
     return this.childNodes.filter((n): n is El => n instanceof El);
   }
+  get attributes() {
+    return Array.from(this.attrs, ([name, value]) => ({ name, value }));
+  }
   getAttribute = (name: string) => this.attrs.get(name) ?? null;
+  hasAttribute = (name: string) => this.attrs.has(name);
   getElementsByTagName(tag: string): El[] {
     return this.children.flatMap((c) => [...(tag === '*' || c.tagName === tag ? [c] : []), ...c.getElementsByTagName(tag)]);
+  }
+  /** Only `Tag[attribute]`. */
+  querySelectorAll(selector: string): El[] {
+    const m = /^(\w+)\[(\w+)\]$/.exec(selector);
+    if (!m) throw new Error(`unsupported selector: ${selector}`);
+    return this.getElementsByTagName(m[1]).filter((e) => e.hasAttribute(m[2]));
   }
 }
 

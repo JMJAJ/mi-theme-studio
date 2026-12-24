@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+use tauri::webview::Cookie;
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 pub const BASE: &str = "https://zhuti.designer.intl.xiaomi.com";
@@ -361,24 +362,51 @@ pub async fn designer_status(app: AppHandle) -> AppResult<DesignerStatus> {
 
 /// The Mi account sign-in page for the station: `GET /v1/login` answers 401 with the
 /// `account.xiaomi.com/pass/serviceLogin?...&sid=desmarket-global` address, whose callback
-/// (`/sts?sign=...&followup=...`) sets the station's `serviceToken`.
-fn login_url() -> String {
-    let answer = agent(15)
+/// (`/sts?sign=...&followup=...&sso_state=...`) sets the station's `serviceToken`.
+///
+/// The answer also sets a `designer_sso_state` cookie (10 minutes, `Path=/sts`), and `/sts`
+/// answers 403 unless it matches `sso_state`. The request is made outside the webview, so
+/// its cookies are returned for the sign-in window to carry.
+fn login_page() -> (Url, Vec<Cookie<'static>>) {
+    let Ok(mut response) = agent(15)
         .get(format!("{BASE}/v1/login"))
         .header("Accept", "application/json, text/plain, */*")
         .header("Referer", format!("{BASE}/"))
         .header("Cookie", "lang=en")
         .call()
+    else {
+        return (designer_url(), Vec::new());
+    };
+    let cookies = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| station_cookie(v.to_str().ok()?))
+        .collect();
+    let url = response
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024)
+        .read_to_string()
         .ok()
-        .and_then(|mut r| r.body_mut().with_config().limit(64 * 1024).read_to_string().ok())
-        .and_then(|body| serde_json::from_str::<Value>(&body).ok());
-    answer
-        .as_ref()
-        .and_then(|v| v.get("loginUrl"))
-        .and_then(Value::as_str)
+        .and_then(|body| serde_json::from_str::<Value>(&body).ok())
+        .and_then(|v| v.get("loginUrl").and_then(Value::as_str).map(str::to_string))
         .filter(|u| u.starts_with("https://account.xiaomi.com/"))
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{BASE}/"))
+        .and_then(|u| Url::parse(&u).ok())
+        .unwrap_or_else(designer_url);
+    (url, cookies)
+}
+
+/// A `Set-Cookie` header of the station, with the host and path a browser would fill in.
+fn station_cookie(header: &str) -> Option<Cookie<'static>> {
+    let mut cookie = Cookie::parse(header.to_string()).ok()?;
+    if cookie.domain().is_none() {
+        cookie.set_domain(DESIGNER_HOST);
+    }
+    if cookie.path().is_none() {
+        cookie.set_path("/");
+    }
+    Some(cookie)
 }
 
 /// Runs after the sign-in window lands back on the station: takes the cookies,
@@ -412,8 +440,13 @@ pub async fn designer_login_open(app: AppHandle) -> AppResult<()> {
         let _ = window.set_focus();
         return Ok(());
     }
-    let url = blocking(app.clone(), |_, _| Ok(login_url())).await?;
-    let url = Url::parse(&url).unwrap_or_else(|_| designer_url());
+    let (url, cookies) = blocking(app.clone(), |_, _| Ok(login_page())).await?;
+    // All windows share one cookie store, so these are in place before the page opens.
+    if let Some(window) = app.webview_windows().into_values().next() {
+        for cookie in cookies {
+            let _ = window.set_cookie(cookie);
+        }
+    }
     let handle = app.clone();
     let window = WebviewWindowBuilder::new(&app, LOGIN_WINDOW, WebviewUrl::External(url))
         .title("Sign in to Xiaomi Theme Design Station")
@@ -1453,6 +1486,16 @@ pub async fn designer_proof_build(app: AppHandle, request: ProofRequest) -> AppR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_state_cookie_is_scoped_to_the_station() {
+        let state = station_cookie("designer_sso_state=PZb1-_x; Max-Age=600; Path=/sts; HttpOnly; SameSite=Lax; Secure").unwrap();
+        assert_eq!((state.name(), state.value()), ("designer_sso_state", "PZb1-_x"));
+        assert_eq!((state.domain(), state.path()), (Some(DESIGNER_HOST), Some("/sts")));
+        assert_eq!((state.http_only(), state.secure()), (Some(true), Some(true)));
+        assert_eq!(state.max_age().map(|a| a.whole_seconds()), Some(600));
+        assert_eq!(station_cookie("lang=en").unwrap().path(), Some("/"));
+    }
 
     #[test]
     fn copyright_answer_shapes() {

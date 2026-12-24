@@ -1,127 +1,17 @@
 use super::*;
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 
-// A minimal writer for the compiled formats, enough to build a small icon pack.
-
-fn chunk(kind: u16, header: &[u8], body: &[u8]) -> Vec<u8> {
-    let mut out = kind.to_le_bytes().to_vec();
-    out.extend((8 + header.len() as u16).to_le_bytes());
-    out.extend((8 + header.len() as u32 + body.len() as u32).to_le_bytes());
-    out.extend(header);
-    out.extend(body);
-    out
-}
-
-fn words(values: &[u32]) -> Vec<u8> {
-    values.iter().flat_map(|v| v.to_le_bytes()).collect()
-}
-
-fn pool(strings: &[&str]) -> Vec<u8> {
-    let (mut offsets, mut data) = (Vec::new(), Vec::new());
-    for s in strings {
-        offsets.push(data.len() as u32);
-        assert!(s.len() < 128);
-        data.extend([s.len() as u8, s.len() as u8]);
-        data.extend(s.as_bytes());
-        data.push(0);
-    }
-    while data.len() % 4 != 0 {
-        data.push(0);
-    }
-    let header = words(&[strings.len() as u32, 0, 0x100, 28 + offsets.len() as u32 * 4, 0]);
-    chunk(1, &header, &[words(&offsets), data].concat())
-}
-
-enum Attr<'a> {
-    Text(&'a str),
-    Float(f32),
-    Color(u32),
-    Reference(u32),
-}
-
-/// `nodes`: (depth, name, attributes)
-fn axml(nodes: &[(usize, &str, &[(&str, Attr)])]) -> Vec<u8> {
-    let mut strings: Vec<&str> = Vec::new();
-    let mut body = Vec::new();
-    let mut open: Vec<u32> = Vec::new();
-    let end = |name: u32| chunk(0x0103, &words(&[1, u32::MAX]), &words(&[u32::MAX, name]));
-    fn index<'a>(strings: &mut Vec<&'a str>, s: &'a str) -> u32 {
-        strings.iter().position(|x| *x == s).unwrap_or_else(|| {
-            strings.push(s);
-            strings.len() - 1
-        }) as u32
-    }
-    for (depth, name, attributes) in nodes {
-        while open.len() > *depth {
-            body.extend(end(open.pop().unwrap()));
-        }
-        let name = index(&mut strings, name);
-        let mut element = words(&[u32::MAX, name]);
-        element.extend([20u16, 20, attributes.len() as u16, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()));
-        for (key, value) in attributes.iter() {
-            let key = index(&mut strings, key);
-            let (kind, data) = match value {
-                Attr::Text(s) => (3u32, index(&mut strings, s)),
-                Attr::Float(f) => (4, f.to_bits()),
-                Attr::Color(c) => (0x1c, *c),
-                Attr::Reference(r) => (1, *r),
-            };
-            element.extend(words(&[u32::MAX, key, u32::MAX, 8 | kind << 24, data]));
-        }
-        body.extend(chunk(0x0102, &words(&[1, u32::MAX]), &element));
-        open.push(name);
-    }
-    while let Some(name) = open.pop() {
-        body.extend(end(name));
-    }
-    chunk(3, &[], &[pool(&strings), body].concat())
-}
-
-/// Drawables only: (name, [(density, file)]); ids are 0x7f010000, 0x7f010001, ...
-fn table(drawables: &[(&str, &[(u16, &str)])]) -> Vec<u8> {
-    let files: Vec<&str> = drawables.iter().flat_map(|(_, v)| v.iter().map(|(_, f)| *f)).collect();
-    let keys: Vec<&str> = drawables.iter().map(|(n, _)| *n).collect();
-    let mut types = Vec::new();
-    let mut file = 0u32;
-    for (index, (_, variants)) in drawables.iter().enumerate() {
-        for (density, _) in variants.iter() {
-            let mut config = vec![0u8; 32];
-            config[0] = 32;
-            config[14..16].copy_from_slice(&density.to_le_bytes());
-            let mut offsets = vec![u32::MAX; drawables.len()];
-            offsets[index] = 0;
-            let start = 20 + config.len() as u32 + offsets.len() as u32 * 4;
-            let header = [words(&[1, drawables.len() as u32, start]), config].concat();
-            let entry = words(&[8, index as u32, 8 | 3 << 24, file]);
-            types.extend(chunk(0x0201, &header, &[words(&offsets), entry].concat()));
-            file += 1;
-        }
-    }
-    let (type_pool, key_pool) = (pool(&["drawable"]), pool(&keys));
-    let mut header = words(&[0x7f]);
-    header.extend([0u8; 256]);
-    header.extend(words(&[288, 0, 288 + type_pool.len() as u32, 0, 0]));
-    let package = chunk(0x0200, &header, &[type_pool, key_pool, types].concat());
-    chunk(2, &words(&[1]), &[pool(&files), package].concat())
-}
-
-fn png(size: u32, color: [u8; 4]) -> Vec<u8> {
-    let mut out = Cursor::new(Vec::new());
-    image::RgbaImage::from_pixel(size, size, image::Rgba(color)).write_to(&mut out, image::ImageFormat::Png).unwrap();
-    out.into_inner()
-}
+use crate::resources::testing::{axml, png, table, zipped, Attr};
 
 fn apk(files: &[(&str, Vec<u8>)]) -> AppResult<Pack> {
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, data) in files {
-        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
-        zip.write_all(data).unwrap();
-    }
-    Pack::from_source(Box::new(zip.finish().unwrap()))
+    Pack::from_source(Box::new(zipped(files)))
 }
 
 const FILTER: &str = r#"<resources>
-  <iconback img1="back"/>
+  <iconback img1="cam" img2="video" img3="gone"/>
+  <iconmask img1 = 'video' />
+  <iconupon img1="upon"/>
+  <scale factor="0.7" />
   <!-- <item component="ComponentInfo{com.old/com.old.Main}" drawable="cam"/> -->
   <item component="ComponentInfo{com.cam/com.cam.Main}" drawable="cam" />
   <item component="ComponentInfo{com.cam/com.cam.Main2}" drawable="cam" />
@@ -206,6 +96,56 @@ fn draws_bitmaps_vectors_and_adaptive_icons() {
 }
 
 #[test]
+fn turns_the_look_for_other_apps_into_theme_pieces() {
+    let pack = sample();
+    let look = pack.pieces().unwrap();
+    assert_eq!(look.scale, 0.7);
+    // Plates that are not in the pack are left out.
+    assert_eq!(look.patterns.len(), 2);
+    assert_eq!(pixels(&look.patterns[0]).get_pixel(96, 96).0, [200, 0, 0, 255]);
+    // The right half of the pack's mask is solid: that half is cut off, so it is see-through in the theme's.
+    let mask = pixels(&look.mask.unwrap());
+    assert_eq!((mask.get_pixel(20, 96).0[3], mask.get_pixel(150, 96).0[3]), (255, 0));
+    assert!(look.border.is_none(), "the pack names one it does not have");
+
+    let none = apk(&[("assets/appfilter.xml", r#"<item component="ComponentInfo{a.b/a.b.C}" drawable="x"/><scale factor="0.5"/>"#.into())]).unwrap();
+    assert!(none.pieces().is_none());
+}
+
+#[test]
+fn reads_the_look_from_a_compiled_list() {
+    let filter = axml(&[
+        (0, "resources", &[]),
+        (1, "iconback", &[("img1", Attr::Text("a")), ("img2", Attr::Text("b"))]),
+        (1, "scale", &[("factor", Attr::Float(0.65))]),
+        (1, "item", &[("component", Attr::Text("ComponentInfo{a.b/a.b.C}")), ("drawable", Attr::Text("x"))]),
+    ]);
+    let pack = apk(&[("assets/appfilter.xml", filter)]).unwrap();
+    assert_eq!(pack.look, Look { backs: vec!["a".into(), "b".into()], mask: None, upon: None, scale: Some(0.65) });
+}
+
+#[test]
+fn an_app_shows_its_own_icon_uncut() {
+    let app = |icon: u32| {
+        let manifest = axml(&[(0, "manifest", &[("package", Attr::Text("com.app"))]), (1, "application", &[("label", Attr::Text("App")), ("icon", Attr::Reference(icon))])]);
+        let adaptive = axml(&[(0, "adaptive-icon", &[]), (1, "background", &[("drawable", Attr::Color(0xff00_00ff))])]);
+        let files = [
+            ("AndroidManifest.xml", manifest),
+            ("resources.arsc", table(&[("plain", &[(160, "a.png")]), ("layered", &[(160, "a.png"), (0xfffe, "b.xml")])])),
+            ("a.png", png(48, [9, 8, 7, 255])),
+            ("b.xml", adaptive),
+        ];
+        Apk::from_source(Box::new(zipped(&files))).unwrap()
+    };
+    let plain = app(0x7f01_0000);
+    assert_eq!((plain.name.as_str(), plain.package.as_str()), ("App", "com.app"));
+    assert!(!launcher_icon(&plain).unwrap().layered);
+    let layered = launcher_icon(&app(0x7f01_0001)).unwrap();
+    assert!(layered.layered);
+    assert_eq!(pixels(&layered.png).get_pixel(0, 0).0, [0, 0, 255, 255], "the phone cuts it, not this app");
+}
+
+#[test]
 fn restyles_icons() {
     let pack = sample();
     let style = Style {
@@ -213,7 +153,7 @@ fn restyles_icons() {
         background: Some(Background { shape: Shape::Circle, color: "#102030".into(), scale: 50 }),
     };
     let painter = Painter::new(&style).unwrap();
-    let icon = pixels(&painter.icon(&pack, "cam").unwrap());
+    let icon = pixels(&painter.icon(&pack.apk, "cam").unwrap());
     assert_eq!(icon.get_pixel(96, 96).0, [255, 255, 255, 255]);
     assert_eq!(icon.get_pixel(96, 10).0, [16, 32, 48, 255]);
     assert_eq!(icon.get_pixel(0, 0).0[3], 0);
@@ -248,11 +188,11 @@ fn nested_layers_are_drawn_and_unknown_ones_fail() {
     ])
     .unwrap();
     let plain = Painter::new(&Style::default()).unwrap();
-    assert_eq!(pixels(&plain.icon(&pack, "good").unwrap()).get_pixel(96, 96).0, [0, 0, 0, 255]);
-    assert!(plain.icon(&pack, "bad").is_none(), "a bare background is not an icon");
+    assert_eq!(pixels(&plain.icon(&pack.apk, "good").unwrap()).get_pixel(96, 96).0, [0, 0, 0, 255]);
+    assert!(plain.icon(&pack.apk, "bad").is_none(), "a bare background is not an icon");
     // Recolouring uses the symbol alone, not the solid tile.
     let tinted = Painter::new(&Style { tint: Some("#ff0000".into()), background: None }).unwrap();
-    let icon = pixels(&tinted.icon(&pack, "good").unwrap());
+    let icon = pixels(&tinted.icon(&pack.apk, "good").unwrap());
     assert_eq!(icon.get_pixel(150, 96).0, [255, 0, 0, 255]);
     assert_eq!(icon.get_pixel(40, 96).0[3], 0);
 }
@@ -268,14 +208,14 @@ fn rejects_files_that_are_not_icon_packs() {
 fn damaged_resources_never_panic() {
     let xml = axml(&[(0, "vector", &[("viewportWidth", Attr::Float(24.0))]), (1, "path", &[("pathData", Attr::Text("M0 0"))])]);
     let arsc = table(&[("a", &[(160, "res/a.png")]), ("b", &[(640, "res/b.png")])]);
-    assert!(binary::parse_xml(&xml).is_some() && Table::parse(&arsc).is_some());
+    assert!(binary::parse_xml(&xml).is_some() && binary::Table::parse(&arsc).is_some());
     for data in [&xml, &arsc] {
         for i in 0..data.len() {
-            let _ = (binary::parse_xml(&data[..i]), Table::parse(&data[..i]));
+            let _ = (binary::parse_xml(&data[..i]), binary::Table::parse(&data[..i]));
             for byte in [0x00, 0x7f, 0xff] {
                 let mut broken = data.clone();
                 broken[i] = byte;
-                let _ = (binary::parse_xml(&broken), Table::parse(&broken));
+                let _ = (binary::parse_xml(&broken), binary::Table::parse(&broken));
             }
         }
     }
@@ -294,7 +234,7 @@ fn real_packs() {
     for path in std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "apk")) {
         let start = std::time::Instant::now();
         let pack = Pack::open(&path).unwrap_or_else(|e| panic!("{}: {}", path.display(), e.message));
-        println!("{} ({}): {} apps, {} icons, opened in {:?}", pack.name, pack.package, pack.packages().len(), pack.icon_count(), start.elapsed());
+        println!("{} ({}): {} apps, {} icons, opened in {:?}", pack.apk.name, pack.apk.package, pack.packages().len(), pack.icon_count(), start.elapsed());
         for (label, style) in &styles {
             let start = std::time::Instant::now();
             let plan = pack.plan(&all(&pack));

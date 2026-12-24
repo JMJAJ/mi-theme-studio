@@ -3,7 +3,7 @@
 // picture, icon and size in the panel beside it, or drag its dots. Changes go
 // into the theme as they are made, each one an undo step.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { ArrowLeft, Image as ImageIcon, Info, Layers, Loader2, Moon, MoveDiagonal2, MoveHorizontal, MoveVertical, Move, Palette, Plus, RotateCcw, SquareRoundCorner, Sun, Trash2, TriangleAlert, X } from 'lucide-react';
+import { ArrowLeft, Image as ImageIcon, Info, Layers, Loader2, Moon, MoveDiagonal2, MoveHorizontal, MoveVertical, Move, PackageOpen, Palette, Plus, RotateCcw, SquareRoundCorner, Sun, Trash2, TriangleAlert, X } from 'lucide-react';
 import { resourceUrl } from '../../lib/api';
 import { countEdits, cssColor, nightOf, parseColor, valueOf, type ColorEdits, type Mode } from '../../lib/colorTokens';
 import { fileName, splitNested } from '../../lib/paths';
@@ -17,6 +17,7 @@ import * as A from '../../state/actions';
 import { isLinked, useColors, useThemeColors } from '../../state/colors';
 import { addColor, applyStyle, commitSizes, draftSize, ownPictures, pickPicture, removePicture, resetSize, setPicture, settleSizes, shownSizes, useLooks } from '../../state/looks';
 import { setAppIcon, setItemPicture } from '../../state/pictures';
+import { openStock } from '../../state/resourceBrowser';
 import { getState, toast, useStore } from '../../state/store';
 import { TryOnButton } from '../common/TryOnButton';
 import { themeFontFile, usePackageFont } from '../common/themeFont';
@@ -802,6 +803,9 @@ export function SurfaceEditor() {
         </div>
         <button className="btn btn-sm btn-ghost" onClick={() => A.goTo('design', 'colors')} title="Every colour of the theme in a list, with main colours and missing dark values">
           <Palette /> All colours
+        </button>
+        <button className="btn btn-sm btn-ghost" onClick={() => openStock({ surface })} title="What the phone's own apps call the colours, sizes and pictures of this screen">
+          <PackageOpen /> Stock resources
         </button>
       </div>
       <div className="maml-body">

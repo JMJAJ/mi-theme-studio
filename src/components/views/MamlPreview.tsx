@@ -2,15 +2,19 @@
 // manifest.xml and draws its images, text, clocks and shapes where the
 // manifest puts them, with the current time and its animations playing. On the
 // Lock screen page you can click any piece to edit it, or drag it to move it.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { create } from 'zustand';
-import { AlertTriangle, AlignCenterVertical, ArrowLeftRight, BatteryCharging, CalendarDays, Circle as CircleIcon, CircleDashed, Clock, ClipboardPaste, Copy, CopyPlus, Footprints, Group as GroupIcon, Ungroup as UngroupIcon, FileArchive, Image as ImageIcon, Info, Loader2, Minus, Package, PackagePlus, Pause, Play, Plus, RectangleHorizontal, Sparkles, Trash2, Type, X, Zap, CloudSun, CloudSnow, BatteryMedium, Wallpaper as WallpaperIcon } from 'lucide-react';
+import { AlertTriangle, AlignCenterVertical, ArrowLeftRight, BatteryCharging, Bell, CalendarDays, Hand, Circle as CircleIcon, CircleDashed, Clock, ClipboardPaste, Copy, CopyPlus, Footprints, Group as GroupIcon, Ungroup as UngroupIcon, FileArchive, Image as ImageIcon, Info, Loader2, Minus, Package, PackagePlus, Pause, Play, Plus, RectangleHorizontal, Sparkles, Trash2, Type, X, Zap, CloudSun, CloudSnow, BatteryMedium, Wallpaper as WallpaperIcon } from 'lucide-react';
 import { api, errorMessage, resourceUrl } from '../../lib/api';
 import { evalNumber, evalString, evaluate, formatDate, formatWithParas, systemVars, type Vars } from '../../lib/maml';
-import { BASIC_BLOCKS, LOCK_BLOCKS, imageBlock, insertBlock, pageGroupOrdinal, type LockBlock } from '../../lib/mamlBlocks';
+import { BASIC_BLOCKS, LOCK_BLOCKS, NOTICES_BLOCK, imageBlock, insertBlock, pageGroupOrdinal, type LockBlock } from '../../lib/mamlBlocks';
 import { openGuide } from '../../state/guide';
 import { BLOCK_IDS } from '../../lib/mamlRecipes';
 import { SAMPLE_COLUMNS } from '../../lib/sampleData';
+import { arrayItems, binderRows, bindRows, isAnimation, listShape, MamlRun, phoneVars, pictureName, switchedTo, trackOf, trackSource, trackValue, visibleNow, type Bitmap, type Latched, type RunInput, type RunView, type Track } from '../../lib/mamlRuntime';
+import { aodSettings, settingValue, themeSettings } from '../../lib/mamlSettings';
+import { NOTICES, RESTING_PHONE, SONGS, type PhoneState } from '../../lib/mamlStatePresets';
+import { iconPackage } from '../../lib/iconPack';
 import { usePendingBlock } from '../../state/guide';
 import { absOffset, extractSnippet, pasteSnippet, type Snippet } from '../../lib/mamlCopy';
 import { insertFlock, setMotion, type Flock, type Motion } from '../../lib/mamlMotion';
@@ -25,15 +29,20 @@ import { previewDate, previewVariableOverrides, usePreviewGlobals } from '../../
 import { itemReader, saveToInventory, slotReader, useInventory, type ByteReader, type InventoryItem } from '../../state/inventory';
 import { refreshDownloads, useThemeStore } from '../../state/themeStore';
 import { InventoryPanel } from './LockKit';
-import { changeLockWallpaper, FlockDialog, homeBehind, LockStarters, type NewPicture } from './LockMaker';
+import { changeLockWallpaper, FlockDialog, homeBehind, isDrawnPart, LockStarters, type NewPicture } from './LockMaker';
 import { clockWidgetBox } from './PhoneMock';
 import { themeFontFile, usePackageFont } from '../common/themeFont';
 import { findWallpaper } from './PreviewView';
 import { MamlInspector } from './MamlInspector';
+import { MamlStatePanel, TestGlass, TestTimeline, useTestClock } from './MamlStatePanel';
+import { AodPreview, aodShare } from './AodPreview';
+import { startTest, stopTest, useMamlTest } from '../../state/mamlTest';
 import { KeyCast } from './KeyCast';
 
-const SKIP = new Set(['Var', 'VariableBinders', 'ExternalCommands', 'Trigger', 'Triggers', 'MusicControl', 'Pressed', 'PressedState', 'ReachedState', 'EndPoint', 'Path', 'FolmeState', 'FolmeConfig', 'Function', 'Array', 'Slider', 'Permanence', 'Sound', 'Item', 'AniFrame', 'Position', 'Alpha', 'Rotation', 'Size', 'Source', 'Mask', 'VarArray', 'Vars', 'Items']);
-const CONTAINERS = new Set(['Group', 'Button', 'Unlocker', 'StartPoint', 'Normal', 'NormalState', 'Layer', 'FramerateController', 'AutoScaleGroup', 'ScreenElementsGroup']);
+const SKIP = new Set(['Var', 'VariableBinders', 'ExternalCommands', 'Trigger', 'Triggers', 'Path', 'FolmeState', 'FolmeConfig', 'Function', 'Permanence', 'Sound', 'Item', 'AniFrame', 'Position', 'Alpha', 'Rotation', 'Size', 'Scale', 'Source', 'Mask', 'VarArray', 'Vars', 'Items', 'AttrDataBinders']);
+const CONTAINERS = new Set(['Group', 'Button', 'Unlocker', 'Slider', 'StartPoint', 'EndPoint', 'Normal', 'Pressed', 'NormalState', 'PressedState', 'ReachedState', 'MusicControl', 'Layer', 'FramerateController', 'AutoScaleGroup', 'ScreenElementsGroup']);
+/** What these draw counts from their parent's corner, unless alignChildren="true". */
+const LOOSE = new Set(['Button', 'StartPoint', 'EndPoint']);
 /** Elements a person can click and edit; groups are reached from a child. */
 export const DRAWABLE = new Set(['Video', 'Image', 'Text', 'DateTime', 'Time', 'ImageNumber', 'Rectangle', 'Circle', 'Ellipse', 'Arc', 'Line', 'Wallpaper']);
 
@@ -52,8 +61,9 @@ interface Ctx {
   /** Where the wallpaper comes from, when it is not the layout's own package. */
   wallpaperSlot?: Slot;
   now: Date;
-  /** Milliseconds into the animations, or null for the resting pose (editing). */
-  t: number | null;
+  /** The moment of a run being drawn, or null for the resting pose (editing). */
+  view: RunView | null;
+  phone: PhoneState;
   slot: Slot;
   ord: Map<Element, number>;
   unknown: Set<string>;
@@ -61,6 +71,10 @@ interface Ctx {
   clocks?: Set<string>;
   /** Where a file is loaded from (the theme by default; inventory pictures are in memory). */
   url?: (f: FileInfo) => string;
+  /** In a <List> row: what its AttrDataBinders put into the pieces, by piece name. */
+  bound?: Map<string, { attr: string; value: string }[]>;
+  /** In the resting pose: pictures that come from the phone, by piece name. */
+  bitmaps?: Map<string, Bitmap>;
 }
 
 const urlOf = (ctx: Ctx, f: FileInfo): string => (ctx.url ? ctx.url(f) : resourceUrl(ctx.slot, f.path, f.rev));
@@ -72,90 +86,61 @@ function fileFor(ctx: Pick<Ctx, 'dir' | 'files'>, src: string) {
 
 // ---------- animations ----------
 
-interface Frame {
-  time: number;
-  v: Record<string, string>;
-}
-
-/** Keyframe value at time t: numbers are interpolated, everything else steps. */
-function frameValue(frames: Frame[], t: number, key: string, ctx: Ctx): number | string | undefined {
-  const withKey = frames.filter((f) => key in f.v);
-  if (!withKey.length) return undefined;
-  let i = withKey.findIndex((f) => f.time > t);
-  if (i === -1) i = withKey.length;
-  const a = withKey[Math.max(0, i - 1)];
-  const b = withKey[Math.min(withKey.length - 1, i)];
-  if (key === 'src') return a.v.src;
-  const va = evalNumber(a.v[key], ctx.vars);
-  const vb = evalNumber(b.v[key], ctx.vars);
-  if (a === b || b.time === a.time) return va;
-  const p = Math.min(1, Math.max(0, (t - a.time) / (b.time - a.time)));
-  return va + (vb - va) * p;
-}
-
-function framesOf(anim: Element): { frames: Frame[]; total: number; loop: boolean; delay: number } {
-  const frames: Frame[] = [];
-  for (const k of Array.from(anim.children)) {
-    if (!k.hasAttribute('time')) continue;
-    const v: Record<string, string> = {};
-    for (const at of Array.from(k.attributes)) if (at.name !== 'time') v[at.name] = at.value;
-    if (k.tagName === 'Alpha' && v.a === undefined && v.value !== undefined) v.a = v.value;
-    frames.push({ time: Number(k.getAttribute('time')) || 0, v });
-  }
-  frames.sort((a, b) => a.time - b.time);
-  const total = frames.length ? frames[frames.length - 1].time : 0;
-  const loop = !['false', '0'].includes(anim.getAttribute('loop') ?? '') && anim.getAttribute('repeat') !== 'false';
-  return { frames, total, loop, delay: Number(anim.getAttribute('delay')) || 0 };
-}
-
-function animTime(anim: ReturnType<typeof framesOf>, t: number | null) {
-  if (!anim.total) return 0;
-  // Resting pose: where a one-off animation ends, the start of a looping one.
-  if (t === null) return anim.loop ? 0 : anim.total;
-  const tt = t - anim.delay;
-  if (tt <= 0) return 0;
-  return anim.loop ? tt % anim.total : Math.min(tt, anim.total);
+/**
+ * Where an animation is. In the resting pose a one-off has reached its end and
+ * a repeating one is at its start; with `ago`, it has been playing that long.
+ */
+function positionOf(track: Track, ctx: Ctx, ago?: number): { at: number; latched?: Latched } {
+  if (ctx.view) return ctx.view.position(track);
+  const at = ago === undefined ? (track.loop ? 0 : track.range) : track.loop && track.range ? ago % track.range : Math.min(ago, track.range);
+  return { at: Math.max(track.frames[0]?.time ?? 0, at) };
 }
 
 interface Anim {
   dx: number;
   dy: number;
+  /** Turned this much further. */
+  turn: number;
+  sx: number;
+  sy: number;
   alpha?: number;
-  angle?: number;
   w?: number;
   h?: number;
   src?: string;
 }
 
 function animate(el: Element, ctx: Ctx): Anim {
-  const out: Anim = { dx: 0, dy: 0 };
+  const out: Anim = { dx: 0, dy: 0, turn: 0, sx: 1, sy: 1 };
   for (const child of Array.from(el.children)) {
-    if (!child.tagName.endsWith('Animation') || child.tagName === 'VariableAnimation') continue;
-    const anim = framesOf(child);
-    if (!anim.frames.length) continue;
-    const t = animTime(anim, ctx.t);
-    const num = (k: string) => {
-      const v = frameValue(anim.frames, t, k, ctx);
-      return typeof v === 'number' ? v : undefined;
-    };
+    if (!isAnimation(child) || child.tagName === 'VariableAnimation') continue;
+    const track = trackOf(child);
+    if (!track.frames.length) continue;
+    const { at, latched } = positionOf(track, ctx);
+    const num = (key: string, rest = 0) => trackValue(track, key, at, ctx.vars, rest, latched);
     switch (child.tagName) {
       case 'PositionAnimation':
         out.dx += num('x') ?? 0;
         out.dy += num('y') ?? 0;
         break;
       case 'AlphaAnimation':
-        out.alpha = num('a') ?? num('alpha') ?? out.alpha;
+        out.alpha = num('a', 255) ?? num('alpha', 255) ?? out.alpha;
         break;
       case 'RotationAnimation':
-        out.angle = num('angle') ?? out.angle;
+        out.turn += num('angle') ?? 0;
+        break;
+      case 'ScaleAnimation':
+        out.sx *= num('x', 1) ?? num('value', 1) ?? 1;
+        out.sy *= num('y', 1) ?? num('value', 1) ?? 1;
         break;
       case 'SizeAnimation':
         out.w = num('w') ?? out.w;
         out.h = num('h') ?? out.h;
         break;
       case 'SourcesAnimation': {
-        const v = frameValue(anim.frames, t, 'src', ctx);
-        if (typeof v === 'string') out.src = v;
+        const v = ctx.view || !track.loop ? trackSource(track, at) : track.frames[0].v;
+        if (v?.src) out.src = v.src;
+        out.dx += evalNumber(v?.x, ctx.vars);
+        out.dy += evalNumber(v?.y, ctx.vars);
         break;
       }
     }
@@ -176,11 +161,11 @@ function place(el: Element, ctx: Ctx, anim: Anim): CSSProperties {
   else if (has('h') || has('height')) style.height = n('h', 'height');
   const tx = el.getAttribute('align') === 'center' ? '-50%' : el.getAttribute('align') === 'right' ? '-100%' : '0';
   const ty = el.getAttribute('alignV') === 'center' ? '-50%' : el.getAttribute('alignV') === 'bottom' ? '-100%' : '0';
-  const angle = anim.angle ?? n('rotation', 'angle');
+  const angle = n('rotation', 'angle') + anim.turn;
   // scale multiplies scaleX / scaleY, about the pivot (the element's top-left when none is given).
   const s = has('scale') ? evalNumber(el.getAttribute('scale'), ctx.vars, 1) : 1;
-  const sx = s * (has('scaleX') ? evalNumber(el.getAttribute('scaleX'), ctx.vars, 1) : 1);
-  const sy = s * (has('scaleY') ? evalNumber(el.getAttribute('scaleY'), ctx.vars, 1) : 1);
+  const sx = s * anim.sx * (has('scaleX') ? evalNumber(el.getAttribute('scaleX'), ctx.vars, 1) : 1);
+  const sy = s * anim.sy * (has('scaleY') ? evalNumber(el.getAttribute('scaleY'), ctx.vars, 1) : 1);
   const scaled = sx !== 1 || sy !== 1;
   const transforms = [tx !== '0' || ty !== '0' ? `translate(${tx}, ${ty})` : '', angle ? `rotate(${angle}deg)` : '', scaled ? `scale(${sx}, ${sy})` : ''].filter(Boolean);
   if (transforms.length) style.transform = transforms.join(' ');
@@ -193,20 +178,35 @@ function place(el: Element, ctx: Ctx, anim: Anim): CSSProperties {
   return style;
 }
 
-function visible(el: Element, ctx: Ctx) {
-  const v = el.getAttribute('visibility');
-  if (v === null) return true;
-  if (v === 'true' || v === 'false') return v === 'true';
-  return evalNumber(v, ctx.vars, 1) > 0;
-}
+const NOTHING_SWITCHED = new Map<Element, boolean>();
+const visible = (el: Element, ctx: Ctx) => visibleNow(el, ctx.vars, ctx.view ? ctx.view.shown(el) : switchedTo(el, NOTHING_SWITCHED, ctx.phone));
 
 const formatParas = (format: string, paras: string | null, ctx: Ctx) => formatWithParas(format, paras, ctx.vars);
 
-function imageSource(el: Element, ctx: Ctx, anim: Anim) {
-  let src = anim.src ?? (el.hasAttribute('srcExp') ? evalString(el.getAttribute('srcExp'), ctx.vars) : el.hasAttribute('srcFormat') ? formatParas(el.getAttribute('srcFormat')!, el.getAttribute('srcParas'), ctx) : (el.getAttribute('src') ?? ''));
-  if (el.hasAttribute('srcid') && src) src = src.replace(/(\.[a-z0-9]+)$/i, `_${Math.trunc(evalNumber(el.getAttribute('srcid'), ctx.vars))}$1`);
-  return src;
+/** What the current <List> row puts into an attribute of this piece. */
+const boundTo = (el: Element, attr: string, ctx: Ctx) => ctx.bound?.get(el.getAttribute('name') ?? '')?.find((b) => b.attr === attr)?.value;
+
+/** The picture of an <Image> that names no file: an app's icon beside a notification, a song's cover. */
+function bitmapOf(el: Element, ctx: Ctx): string | null {
+  const name = el.getAttribute('name') ?? '';
+  const pic = (boundTo(el, 'bitmap', ctx) as Bitmap | undefined) ?? ctx.view?.bitmap(name) ?? ctx.bitmaps?.get(name) ?? (name === 'music_album_cover' && ctx.phone.music !== 'off' ? (`album:${ctx.phone.song}` as const) : undefined);
+  if (!pic) return null;
+  const [kind, id] = [pic.slice(0, pic.indexOf(':')), pic.slice(pic.indexOf(':') + 1)];
+  if (kind === 'album') return coverArt(Number(id));
+  for (const f of ctx.files.values()) if (f.component === 'icons' && iconPackage(f.path) === id) return urlOf(ctx, f);
+  return appArt(id);
 }
+
+const svgUrl = (body: string) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="136" height="136">${body}</svg>`)}`;
+/** A stand-in icon for an app the theme has none for. */
+const appArt = (app: string) => {
+  const hue = [...app].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+  return svgUrl(`<rect width="100" height="100" rx="26" fill="hsl(${hue} 55% 48%)"/><text x="50" y="68" font-size="52" font-family="sans-serif" font-weight="600" text-anchor="middle" fill="#fff">${(app.split('.').pop() ?? '?').charAt(0).toUpperCase()}</text>`);
+};
+const coverArt = (song: number) => {
+  const hue = (song * 97 + 210) % 360;
+  return svgUrl(`<defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="hsl(${hue} 60% 55%)"/><stop offset="1" stop-color="hsl(${(hue + 70) % 360} 55% 28%)"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/><circle cx="50" cy="50" r="27" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="5"/><circle cx="50" cy="50" r="6" fill="#fff" fill-opacity=".8"/>`);
+};
 
 // ---------- layers and blending ----------
 
@@ -342,15 +342,73 @@ function LayeredGroup({ style, mk, tag, children }: { style: CSSProperties; mk: 
 
 const digitFile = (base: string, ch: string) => base.replace(/(\.[a-z0-9]+)$/i, `_${/[0-9]/.test(ch) ? ch : ch === '-' ? 'minus' : 'dot'}$1`);
 
-function renderNodes(parent: Element, ctx: Ctx): ReactNode[] {
+/** Which looks of a button or a slider's point are not on now: a button shows Pressed while held, a point one of its three states. */
+function hiddenLooks(parent: Element, ctx: Ctx, copy: string): string[] {
+  const has = (tag: string) => Array.from(parent.children).some((c) => c.tagName === tag);
+  if (parent.tagName === 'Button') return [has('Pressed') && ctx.view?.pressed(parent, copy) ? 'Normal' : 'Pressed'];
+  if (parent.tagName !== 'StartPoint' && parent.tagName !== 'EndPoint') return [];
+  const slide = parent.parentElement ? ctx.view?.slide(parent.parentElement) : undefined;
+  const state = !slide?.state ? 0 : slide.state === 2 && (parent.tagName === 'StartPoint' || slide.end === parent) ? 2 : 1;
+  const on = state === 2 && has('ReachedState') ? 'ReachedState' : state && has('PressedState') ? 'PressedState' : 'NormalState';
+  return ['NormalState', 'PressedState', 'ReachedState'].filter((s) => s !== on);
+}
+
+/** Draws what `parent` holds. `copy` tells apart the copies an <Array> or <List> makes of the same pieces. */
+function renderNodes(parent: Element, ctx: Ctx, copy = '', only?: Element): ReactNode[] {
   const out: ReactNode[] = [];
-  for (const el of Array.from(parent.children)) {
+  const off = hiddenLooks(parent, ctx, copy);
+  for (const el of only ? [only] : Array.from(parent.children)) {
     const tag = el.tagName;
-    if (SKIP.has(tag) || /Animation$|Command$|Binder$|Commands$/.test(tag)) continue;
+    if (SKIP.has(tag) || off.includes(tag) || /Animation$|Command$|Binder$|Commands$/.test(tag)) continue;
+    // Without a run there is no music, so no player either.
+    if (tag === 'MusicControl' && !ctx.view && ctx.phone.music === 'off') continue;
     if (!visible(el, ctx)) continue;
     const mk = ctx.ord.get(el) ?? -1;
-    const key = mk;
+    const key = `${mk}${copy}`;
     const anim = animate(el, ctx);
+    if (tag === 'Array') {
+      const count = Math.min(300, Math.trunc(evalNumber(el.getAttribute('count'), ctx.vars)));
+      const index = el.getAttribute('indexName') ?? '__i';
+      out.push(
+        <div key={key} data-mk={mk} data-mt={tag} style={place(el, ctx, anim)}>
+          {Array.from(el.children).map((child, c) =>
+            Array.from({ length: Math.max(0, count) }, (_, i) => {
+              ctx.vars.set(index, i);
+              return <Fragment key={`${c}:${i}`}>{renderNodes(el, ctx, `${copy}:${i}`, child)}</Fragment>;
+            }),
+          )}
+        </div>,
+      );
+      continue;
+    }
+    if (tag === 'List') {
+      const rows = ctx.view?.rows(el) ?? [];
+      const item = Array.from(el.children).find((c) => c.tagName === 'Item');
+      if (!rows.length || !item) continue;
+      const shape = listShape(el, ctx.vars, rows.length);
+      const top = ctx.view?.scroll(el) ?? 0;
+      const binders = Array.from(el.getElementsByTagName('AttrDataBinder'));
+      out.push(
+        <div key={key} data-mk={mk} data-mt={tag} style={{ ...place(el, ctx, anim), height: shape.height, overflow: 'hidden' }}>
+          {rows.map((row, i) => {
+            if ((i + 1) * shape.row <= top || i * shape.row >= top + shape.height) return null;
+            const bound: NonNullable<Ctx['bound']> = new Map();
+            for (const b of binders) {
+              const target = b.getAttribute('target') ?? '';
+              const value = row[b.getAttribute('data') ?? ''];
+              if (value !== undefined) bound.set(target, [...(bound.get(target) ?? []), { attr: b.getAttribute('attr') ?? 'text', value }]);
+            }
+            const style = place(item, ctx, animate(item, ctx));
+            return (
+              <div key={i} style={{ ...style, top: Number(style.top) + i * shape.row - top }}>
+                {renderNodes(item, { ...ctx, bound }, `${copy}:${i}`)}
+              </div>
+            );
+          })}
+        </div>,
+      );
+      continue;
+    }
     if (tag === 'Wallpaper') {
       const b = el.hasAttribute('blur') ? evalNumber(el.getAttribute('blur'), ctx.vars) : 0;
       const a = el.hasAttribute('alpha') ? Math.min(1, Math.max(0, evalNumber(el.getAttribute('alpha'), ctx.vars, 255) / 255)) : 1;
@@ -361,24 +419,27 @@ function renderNodes(parent: Element, ctx: Ctx): ReactNode[] {
       if (el.getAttribute('layered') === 'true' || Array.from(el.children).some((c) => c.hasAttribute('xfermodeNum') || c.hasAttribute('xfermode'))) {
         out.push(
           <LayeredGroup key={key} mk={mk} tag={tag} style={place(el, ctx, anim)}>
-            {renderNodes(el, ctx)}
+            {renderNodes(el, ctx, copy)}
           </LayeredGroup>,
         );
         continue;
       }
       // A Button's x / y / w / h is only its touch area: what it draws is placed in the parent's coordinates.
-      const style = tag === 'Button' ? { ...place(el, ctx, anim), left: 0, top: 0, width: undefined, height: undefined, transform: undefined } : place(el, ctx, anim);
+      const style = LOOSE.has(tag) && el.getAttribute('alignChildren') !== 'true' ? { ...place(el, ctx, anim), left: 0, top: 0, width: undefined, height: undefined, transform: undefined } : place(el, ctx, anim);
+      const slide = tag === 'StartPoint' && el.parentElement ? ctx.view?.slide(el.parentElement) : undefined;
+      if (slide) Object.assign(style, { left: Number(style.left) + slide.dx, top: Number(style.top) + slide.dy });
       out.push(
         <div key={key} data-mk={mk} data-mt={tag} style={style}>
-          {renderNodes(el, ctx)}
+          {renderNodes(el, ctx, copy)}
         </div>,
       );
       continue;
     }
     if (tag === 'Image') {
-      const src = imageSource(el, ctx, anim);
+      const src = boundTo(el, 'src', ctx) ?? pictureName(el, ctx.vars, anim.src);
       const file = src ? fileFor(ctx, src) : undefined;
-      if (file) out.push(<img crossOrigin="anonymous" key={key} data-mk={mk} data-mt={tag} {...fx(el, ctx)} src={urlOf(ctx, file)} alt="" style={place(el, ctx, anim)} draggable={false} />);
+      const url = file ? urlOf(ctx, file) : src ? null : bitmapOf(el, ctx);
+      if (url) out.push(<img crossOrigin="anonymous" key={key} data-mk={mk} data-mt={tag} {...fx(el, ctx)} src={url} alt="" style={place(el, ctx, anim)} draggable={false} />);
       continue;
     }
     if (tag === 'Video') {
@@ -446,7 +507,9 @@ function renderNodes(parent: Element, ctx: Ctx): ReactNode[] {
     }
     if (tag === 'Text' || tag === 'DateTime') {
       let text: string;
-      if (tag === 'DateTime') {
+      const given = boundTo(el, 'text', ctx) ?? (el.getAttribute('name') === 'music_display' && ctx.phone.music !== 'off' ? `${SONGS[ctx.phone.song]?.title}  ${SONGS[ctx.phone.song]?.artist}` : undefined);
+      if (given !== undefined) text = given;
+      else if (tag === 'DateTime') {
         const at = el.hasAttribute('value') ? new Date(evalNumber(el.getAttribute('value'), ctx.vars, ctx.now.getTime())) : ctx.now;
         text = formatDate(el.hasAttribute('formatExp') ? evalString(el.getAttribute('formatExp'), ctx.vars) : (el.getAttribute('format') ?? 'HH:mm'), at);
       } else if (el.hasAttribute('textExp')) text = evalString(el.getAttribute('textExp'), ctx.vars);
@@ -492,34 +555,34 @@ function renderNodes(parent: Element, ctx: Ctx): ReactNode[] {
 
 
 /**
- * Fills the variables a layout reads from content providers (<VariableBinders>):
- * weather gets sample values by column, everything else (notifications, music)
- * stays empty, as on a phone with nothing playing and no notifications.
+ * Fills the variables a layout reads from content providers (<VariableBinders>)
+ * for the still pose: weather and steps get sample values by column, everything
+ * else (notifications, music) stays empty, as on a phone where nothing is new.
  */
 function bindSampleData(root: Element, ctx: Ctx, columns: Record<string, string[]> = SAMPLE_COLUMNS) {
   for (const binder of Array.from(root.getElementsByTagName('ContentProviderBinder'))) {
-    if (!/weather|steps/i.test(binder.getAttribute('uri') ?? '')) continue;
-    const count = binder.getAttribute('countName');
-    if (count) ctx.vars.set(count, 1);
-    for (const v of Array.from(binder.getElementsByTagName('Variable'))) {
-      const name = v.getAttribute('name');
-      const values = columns[v.getAttribute('column') ?? ''];
-      if (!name || !values) continue;
-      const type = v.getAttribute('type') ?? 'string';
-      const val = (x: string) => (/^(int|long|float|double|number)/.test(type) ? Number(x.replace(/[^\d.-]/g, '')) || 0 : x);
-      if (type.endsWith('[]')) values.forEach((x, i) => ctx.vars.set(`${name}[${i}]`, val(x)));
-      ctx.vars.set(name, val(values[0]));
-    }
+    const rows = binderRows(binder, ctx.phone, columns);
+    if (!rows?.length) continue;
+    bindRows(binder, rows, (name, value) => value !== undefined && ctx.vars.set(name, value), (ctx.bitmaps ??= new Map()));
     // What the layout works out when the data arrives (air quality wording, icon ids…).
     for (const trigger of Array.from(binder.children).filter((c) => c.tagName === 'Trigger'))
       for (const cmd of Array.from(trigger.getElementsByTagName('VariableCommand'))) {
         const name = cmd.getAttribute('name');
         if (!name || (cmd.hasAttribute('condition') && evalNumber(cmd.getAttribute('condition'), ctx.vars) <= 0)) continue;
-        const expr = cmd.getAttribute('expression');
-        ctx.vars.set(name, cmd.getAttribute('type') === 'string' ? evalString(expr, ctx.vars) : evalNumber(expr, ctx.vars));
+        runVariableCommand(cmd, name, ctx);
       }
   }
 }
+
+function runVariableCommand(cmd: Element, name: string, ctx: Ctx) {
+  const expr = cmd.getAttribute('expression');
+  const items = arrayItems(cmd, ctx.vars, name);
+  if (items) items.forEach(([item, value]) => ctx.vars.set(item, value));
+  else ctx.vars.set(name, cmd.getAttribute('type') === 'string' ? evalString(expr, ctx.vars) : evalNumber(expr, ctx.vars));
+}
+
+/** An always-on display keeps its switches in aod_description.xml, as plain elements. */
+const isAodDescription = (doc: Document) => doc.documentElement.tagName === 'MIUI_Theme_Values';
 
 /**
  * The theme's own settings (config.xml next to the manifest: switches, numbers,
@@ -529,20 +592,24 @@ export function configDefaults(text: string | null): [string, string | number][]
   if (!text) return [];
   const doc = new DOMParser().parseFromString(text.replace(/^\uFEFF/, ''), 'text/xml');
   if (doc.querySelector('parsererror')) return [];
+  if (isAodDescription(doc)) return aodSettings(doc.documentElement).map((s) => [s.id, s.value]);
   const out: [string, string | number][] = [];
   for (const el of Array.from(doc.querySelectorAll('[id][default]'))) {
     const id = el.getAttribute('id')!;
-    const raw = el.getAttribute('default') ?? '';
-    const numeric = el.tagName !== 'StringInput' && el.tagName !== 'StringChoice' && raw.trim() !== '' && !Number.isNaN(Number(raw));
-    out.push([id, numeric ? Number(raw) : raw]);
+    out.push([id, settingValue(el.tagName, el.getAttribute('default') ?? '')]);
   }
   return out;
 }
 
-/** The value a <VariableAnimation> gives its variable at time t. */
-function variableAt(animEl: Element, t: number | null, ctx: Ctx) {
-  const anim = framesOf(animEl);
-  return frameValue(anim.frames, animTime(anim, t), 'value', ctx);
+function parseSettings(text: string | null) {
+  const doc = text ? new DOMParser().parseFromString(text.replace(/^\uFEFF/, ''), 'text/xml') : null;
+  return doc && !doc.querySelector('parsererror') ? (isAodDescription(doc) ? aodSettings : themeSettings)(doc.documentElement) : [];
+}
+
+/** The value a <VariableAnimation> gives its variable at rest, or once it has been playing for `ago` ms. */
+function variableAt(animEl: Element, ctx: Ctx, ago?: number) {
+  const track = trackOf(animEl);
+  return track.frames.length ? trackValue(track, 'value', positionOf(track, ctx, ago).at, ctx.vars) : undefined;
 }
 
 /** In the still pose, how long ago the screen woke (ms). */
@@ -572,11 +639,13 @@ function collectVars(root: Element, ctx: Ctx) {
       const animEl = Array.from(v.children).find((c) => c.tagName === 'VariableAnimation');
       if (animEl) {
         // At rest a clock started on waking has been running since then, so intros measured from it are over.
-        const value = variableAt(animEl, ctx.t === null && ctx.clocks?.has(name) ? WOKE_AGO : ctx.t, ctx);
+        const value = variableAt(animEl, ctx, ctx.clocks?.has(name) ? WOKE_AGO : undefined);
         if (value !== undefined) ctx.vars.set(name, value);
         continue;
       }
-      if (!v.hasAttribute('expression')) continue;
+      const items = arrayItems(v, ctx.vars);
+      if (items) items.forEach(([item, value]) => ctx.vars.set(item, value));
+      if (items || !v.hasAttribute('expression')) continue;
       ctx.vars.set(name, evaluate(v.getAttribute('expression'), ctx.vars, v.getAttribute('type') === 'string' ? '' : 0));
     }
   }
@@ -591,27 +660,23 @@ function collectVars(root: Element, ctx: Ctx) {
 }
 
 /**
- * What the phone does when the screen wakes: the VariableCommands in
- * <ExternalCommands><Trigger action="init|resume">, each after its delay.
- * Layouts use them to switch on their resting state (and start intro
- * animations from `#time`). When playing, commands fire at their delay after
- * the preview starts; for the still pose the screen woke a while ago.
- * Animated variables count from the wake-up too: `kp = #timer` stores the
- * timer's value at that moment, not the one it has reached now.
- * Returns whether any variable was set.
+ * The still pose of a layout whose screen woke a while ago: the
+ * VariableCommands in <ExternalCommands><Trigger action="init|resume"> have
+ * run, each after its delay. Layouts use them to switch on their resting state
+ * (and start intro animations from `#time`). Animated variables count from the
+ * wake-up too: `kp = #timer` stores the timer's value at that moment, not the
+ * one it has reached now. Returns whether any variable was set.
  */
 function runWakeCommands(root: Element, ctx: Ctx) {
   const ext = Array.from(root.children).find((c) => c.tagName === 'ExternalCommands');
   if (!ext) return false;
-  const now = ctx.now.getTime();
-  const wokeAt = ctx.t === null ? now - WOKE_AGO : now - ctx.t;
+  const wokeAt = ctx.now.getTime() - WOKE_AGO;
   const cmds: { el: Element; delay: number; i: number }[] = [];
   let i = 0;
   for (const trigger of Array.from(ext.children)) {
     if (trigger.tagName !== 'Trigger' || !/(^|,)\s*(init|resume)\s*(,|$)/.test(trigger.getAttribute('action') ?? '')) continue;
     for (const el of Array.from(trigger.getElementsByTagName('VariableCommand'))) {
-      const delay = Number(el.getAttribute('delay')) || 0;
-      if (ctx.t === null || delay <= ctx.t) cmds.push({ el, delay, i: i++ });
+      cmds.push({ el, delay: Number(el.getAttribute('delay')) || 0, i: i++ });
     }
   }
   if (!cmds.length) return false;
@@ -630,14 +695,13 @@ function runWakeCommands(root: Element, ctx: Ctx) {
     ctx.vars.set('time', wokeAt + delay);
     for (const [, read] of `${el.getAttribute('condition') ?? ''} ${el.getAttribute('expression') ?? ''}`.matchAll(/[#@]([\w.]+)/g)) {
       const animEl = animated.get(read);
-      const value = animEl && variableAt(animEl, delay, ctx);
+      const value = animEl && variableAt(animEl, ctx, delay);
       if (value === undefined) continue;
       ctx.clocks.add(read);
       ctx.vars.set(read, value);
     }
     if (el.hasAttribute('condition') && evalNumber(el.getAttribute('condition'), ctx.vars) <= 0) continue;
-    const expr = el.getAttribute('expression');
-    ctx.vars.set(name, el.getAttribute('type') === 'string' ? evalString(expr, ctx.vars) : evalNumber(expr, ctx.vars));
+    runVariableCommand(el, name, ctx);
   }
   if (time !== undefined) ctx.vars.set('time', time);
   return true;
@@ -738,25 +802,78 @@ export interface SceneOptions {
   /** Where the wallpaper comes from, when it is not the layout's own package. */
   wallpaperSlot?: Slot;
   now: Date;
+  /** Milliseconds since the layout started, animations playing, or null for the resting pose (editing). */
   t: number | null;
+  /** Or a moment of a run of your own (startRun), with what was done to the phone on the way. */
+  view?: RunView;
   slot: Slot;
   config?: [string, string | number][];
   overrides?: Record<string, number | string> | null;
   /** Variables supplied by the editor's Globals panel. */
   globals?: Record<string, number | string>;
+  /** What the phone is up to, instead of a quiet moment. */
+  state?: PhoneState;
   /** Content provider columns (live weather) instead of the sample ones. */
   columns?: Record<string, string[]>;
   url?: (f: FileInfo) => string;
 }
 
+/** The size a layout is laid out at. */
+function layoutSize(root: Element, o: Pick<SceneOptions, 'phone' | 'aspect' | 'dir'>) {
+  const lock = root.tagName === 'Lockscreen';
+  const aod = root.tagName === 'Aod';
+  // A home clock is named after its rows and columns: clock_3x4 is three rows high.
+  const rows = Number(/(?:^|\/)clock_(\d)x\d!?\//i.exec(o.dir)?.[1] ?? 2);
+  const sw = Number(root.getAttribute('screenWidth')) || 1080;
+  const w = lock || aod ? sw : Number(root.getAttribute('width')) || Number(root.getAttribute('w')) || sw;
+  const h = lock || aod ? Math.round(sw * o.phone) : o.aspect ? Math.round(w * o.aspect) : Number(root.getAttribute('height')) || Number(root.getAttribute('h')) || Math.round((clockWidgetBox(sw, sw).height / 2) * rows);
+  return { lock, aod, w, h };
+}
+
+/** The phone the Globals panel describes. */
+export function globalPhone(globals: Record<string, number | string> = {}): PhoneState {
+  const n = (name: string, other: number) => Number(globals[name] ?? other) || 0;
+  return { ...RESTING_PHONE, battery: n('battery_level', RESTING_PHONE.battery), power: n('battery_state', 0), sms: n('sms_unread_count', 0), calls: n('call_missed_count', 0), music: n('music_state', 0) > 0 ? 'playing' : 'off' };
+}
+
+/**
+ * Start a layout, to look at any moment of it (`run.view(t, inputs)`). `now` is
+ * the clock when it starts, `start` what some variables are right after that.
+ */
+export function startRun(root: Element, o: Omit<SceneOptions, 't' | 'view'>, phone = o.state ?? globalPhone(o.globals), start?: Record<string, number | string>) {
+  const { w, h } = layoutSize(root, o);
+  return new MamlRun(root, {
+    w,
+    h,
+    now: o.now,
+    config: o.config,
+    columns: o.columns,
+    phone,
+    fixed: { ...o.globals, ...o.overrides },
+    start,
+    wallpaper: o.wallpaper && { w: o.wallpaper.width ?? w, h: o.wallpaper.height ?? h },
+    picture: (src) => {
+      const f = src ? fileFor(o, src) : undefined;
+      return f && { w: f.width ?? 0, h: f.height ?? 0 };
+    },
+  });
+}
+
 /** Lay a parsed layout out and draw it: what the phone shows right now. */
 export function buildScene(doc: Document, ord: Map<Element, number>, o: SceneOptions) {
   const root = doc.documentElement;
-  const lock = root.tagName === 'Lockscreen';
-  const sw = Number(root.getAttribute('screenWidth')) || 1080;
-  const w = lock ? sw : Number(root.getAttribute('width')) || Number(root.getAttribute('w')) || sw;
-  const h = lock ? Math.round(sw * o.phone) : o.aspect ? Math.round(w * o.aspect) : Number(root.getAttribute('height')) || Number(root.getAttribute('h')) || Math.round(clockWidgetBox(sw, sw).height);
-  const ctx: Ctx = { vars: systemVars(w, h, o.now), dir: o.dir, files: o.files, wallpaper: o.wallpaper, wallpaperSlot: o.wallpaperSlot, now: o.now, t: o.t, slot: o.slot, ord, unknown: new Set(), url: o.url };
+  const { lock, aod, w, h } = layoutSize(root, o);
+  const view = o.view ?? (o.t === null ? null : startRun(root, { ...o, now: new Date(o.now.getTime() - o.t) }).view(o.t));
+  const ctx: Ctx = { vars: view?.vars ?? systemVars(w, h, o.now), dir: o.dir, files: o.files, wallpaper: o.wallpaper, wallpaperSlot: o.wallpaperSlot, now: view?.now ?? o.now, view, phone: view?.phone ?? o.state ?? globalPhone(o.globals), slot: o.slot, ord, unknown: new Set(), url: o.url };
+  if (!view) restingVars(root, ctx, w, h, o);
+  const nodes = renderNodes(root, ctx);
+  const hasWallpaper = lock && root.getElementsByTagName('Wallpaper').length > 0;
+  return { w, h, lock, aod, nodes, unknown: [...ctx.unknown], hasWallpaper, wallpaper: ctx.wallpaper, wallpaperSlot: o.wallpaperSlot, slot: o.slot, vars: ctx.vars, view };
+}
+
+/** Every variable of a layout that has been on for a while with nothing happening. */
+function restingVars(root: Element, ctx: Ctx, w: number, h: number, o: SceneOptions) {
+  phoneVars(root, ctx.phone, 42_000, (name, value) => ctx.vars.set(name, value));
   if (ctx.wallpaper) {
     ctx.vars.set('wall.bmp_width', ctx.wallpaper.width ?? w);
     ctx.vars.set('wall.bmp_height', ctx.wallpaper.height ?? h);
@@ -766,25 +883,14 @@ export function buildScene(doc: Document, ord: Map<Element, number>, o: SceneOpt
   collectVars(root, ctx);
   // Variables the wake-up commands set, then everything that depends on them.
   if (runWakeCommands(root, ctx)) collectVars(root, ctx);
-  if (o.globals) {
-    for (const [name, value] of Object.entries(o.globals)) ctx.vars.set(name, value);
-  }
-  // A page or state picked in the editor (what a swipe or tap switches to on the phone).
-  if (o.overrides) {
-    for (const [name, value] of Object.entries(o.overrides)) ctx.vars.set(name, value);
-  }
-  if (o.globals || o.overrides) {
-    collectVars(root, ctx);
-    if (o.globals) {
-      for (const [name, value] of Object.entries(o.globals)) ctx.vars.set(name, value);
-    }
-    if (o.overrides) {
-      for (const [name, value] of Object.entries(o.overrides)) ctx.vars.set(name, value);
-    }
-  }
-  const nodes = renderNodes(root, ctx);
-  const hasWallpaper = lock && root.getElementsByTagName('Wallpaper').length > 0;
-  return { w, h, lock, nodes, unknown: [...ctx.unknown], hasWallpaper, wallpaper: ctx.wallpaper, wallpaperSlot: o.wallpaperSlot, slot: o.slot, vars: ctx.vars };
+  if (!o.globals && !o.overrides) return;
+  // The panel's values, and a page or state picked in the editor (what a swipe or tap switches to on the phone).
+  const given = () => {
+    for (const [name, value] of Object.entries({ ...o.globals, ...o.overrides })) ctx.vars.set(name, value);
+  };
+  given();
+  collectVars(root, ctx);
+  given();
 }
 
 /** Manifests of a part, the main one first (the lock screen's advance/manifest.xml). */
@@ -796,6 +902,22 @@ function partManifests(files: FileInfo[], componentId: string) {
 
 /** The piece selected on the Lock screen page (shared with the side phone, which can pick one). */
 export const useMamlSelection = create<{ path: string | null; ord: number | null; extra: number[] }>(() => ({ path: null, ord: null, extra: [] }));
+
+/** A moment of a layout being tried out: what was done to the phone, and where in it we are. */
+export interface SceneTest {
+  t: number;
+  inputs: readonly RunInput[];
+  /** The clock when the test starts. */
+  now: Date;
+  phone: PhoneState;
+  /** The page being edited, which taps may then leave. */
+  start?: Record<string, number | string>;
+  /** Variables the test holds at a value of its own. */
+  fixed?: Record<string, number | string>;
+}
+
+/** When a layout that has been playing for long changes, only this much of it is played again. */
+const CATCH_UP = 20_000;
 
 /**
  * Parses a part's layout and builds the scene. Re-runs whenever the manifest
@@ -821,6 +943,10 @@ export function useMamlScene(
     wallpaper?: { file?: FileInfo; slot: Slot };
     /** Files to draw as if they were not in the package. */
     without?: Set<string>;
+    /** One moment of a test of the layout, instead of the resting pose. */
+    test?: SceneTest | null;
+    /** What the phone is up to, instead of a quiet moment. */
+    state?: PhoneState;
   } = {},
 ) {
   const slot = opts.slot ?? 'main';
@@ -834,6 +960,7 @@ export function useMamlScene(
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [t, setT] = useState(0);
+  const test = opts.test ?? null;
   const globalTime = usePreviewGlobals((s) => s.timeMinutes);
   const globalVariables = usePreviewGlobals((s) => s.variables);
   const customVariables = usePreviewGlobals((s) => s.customVariables);
@@ -856,9 +983,10 @@ export function useMamlScene(
       raf = requestAnimationFrame(frame);
       return () => cancelAnimationFrame(raf);
     }
+    if (test) return;
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
-  }, [opts.animate]);
+  }, [opts.animate, !!test]);
 
   useEffect(() => {
     if (!manifest) {
@@ -879,8 +1007,12 @@ export function useMamlScene(
     };
   }, [manifest?.path, manifest?.rev, slot]);
 
-  // The theme's settings file next to the manifest (advance/config.xml).
-  const configFile = useMemo(() => (manifest ? projectFiles.find((f) => f.path.toLowerCase() === manifest.path.replace(/manifest\.xml$/i, 'config.xml').toLowerCase()) : undefined), [manifest, projectFiles]);
+  // The theme's settings file next to the manifest (advance/config.xml), or above it (aod_description.xml).
+  const configFile = useMemo(() => {
+    if (!manifest) return undefined;
+    const wanted = [manifest.path.replace(/manifest\.xml$/i, 'config.xml'), manifest.path.replace(/content\/manifest\.xml$/i, 'aod_description.xml')].map((p) => p.toLowerCase());
+    return projectFiles.find((f) => f.path !== manifest.path && wanted.includes(f.path.toLowerCase()));
+  }, [manifest, projectFiles]);
   const [configText, setConfigText] = useState<string | null>(null);
   useEffect(() => {
     if (!configFile) return setConfigText(null);
@@ -894,6 +1026,7 @@ export function useMamlScene(
     };
   }, [configFile?.path, configFile?.rev, slot]);
   const config = useMemo(() => configDefaults(configText), [configText]);
+  const settings = useMemo(() => parseSettings(configText), [configText]);
 
   const own = draft ?? saved;
   const transform = opts.transform;
@@ -919,11 +1052,26 @@ export function useMamlScene(
   const overrideKey = opts.overrides ? JSON.stringify(opts.overrides) : '';
   const overrides = useMemo(() => (overrideKey ? (JSON.parse(overrideKey) as Record<string, number | string>) : null), [overrideKey]);
   const pages = useMemo(() => findPages(good?.doc ?? null), [good]);
+  const phone = opts.ratio && opts.ratio > 1 ? opts.ratio : screen && screen.width && screen.height ? Math.max(screen.width, screen.height) / Math.min(screen.width, screen.height) : 20 / 9;
+  const wallpaper = useMemo(() => (opts.wallpaper ? opts.wallpaper.file : findWallpaper(projectFiles, true)), [opts.wallpaper?.file, !!opts.wallpaper, projectFiles]);
+  const setup = useMemo(
+    () => (manifest ? { phone, aspect: opts.aspect, dir: manifest.path.replace(/manifest\.xml$/i, ''), files, wallpaper, wallpaperSlot: opts.wallpaper?.slot, slot, config, columns: opts.columns, state: opts.state } : null),
+    [manifest, phone, opts.aspect, files, wallpaper, opts.wallpaper?.slot, slot, config, opts.columns, opts.state],
+  );
+  const root = good?.doc?.documentElement ?? null;
+  // A run remembers what it worked out, so the next moment is quick. Changing the layout starts it again.
+  const testKey = test ? JSON.stringify([test.start, test.fixed]) : '';
+  const testRun = useMemo(() => (root && setup && test ? startRun(root, { ...setup, now: test.now, overrides: test.fixed }, test.phone, test.start) : null), [root, setup, test?.now, test?.phone, testKey]);
+  const playRun = useMemo(() => {
+    if (!root || !setup || !opts.animate) return null;
+    const skipped = Math.max(0, t - CATCH_UP);
+    return { skipped, run: startRun(root, { ...setup, now: previewDate(new Date(Date.now() - (t - skipped)), globalTime), globals: globalOverrides, overrides }) };
+  }, [root, setup, opts.animate, globalTime, globalOverrides, overrides]);
   const scene = useMemo(() => {
-    if (!good?.doc || !manifest || !('ord' in good) || !good.ord) return null;
-    const phone = opts.ratio && opts.ratio > 1 ? opts.ratio : screen && screen.width && screen.height ? Math.max(screen.width, screen.height) / Math.min(screen.width, screen.height) : 20 / 9;
-    return buildScene(good.doc, good.ord, { phone, aspect: opts.aspect, dir: manifest.path.replace(/manifest\.xml$/i, ''), files, wallpaper: opts.wallpaper ? opts.wallpaper.file : findWallpaper(projectFiles, true), wallpaperSlot: opts.wallpaper?.slot, now: opts.now ?? previewDate(now, globalTime), t: opts.animate ? t : null, slot, config, globals: globalOverrides, overrides, columns: opts.columns });
-  }, [good, manifest, files, now, opts.now, opts.columns, t, screen, projectFiles, opts.animate, opts.ratio, opts.aspect, slot, config, overrideKey, globalTime, globalOverrides, opts.wallpaper?.file, opts.wallpaper?.slot]);
+    if (!good?.doc || !setup || !('ord' in good) || !good.ord) return null;
+    const view = test ? testRun?.view(test.t, test.inputs) : playRun?.run.view(Math.max(0, t - playRun.skipped));
+    return buildScene(good.doc, good.ord, { ...setup, now: opts.now ?? previewDate(now, globalTime), t: null, view, globals: globalOverrides, overrides });
+  }, [good, setup, testRun, test?.t, test?.inputs, playRun, t, now, opts.now, globalTime, globalOverrides, overrides]);
 
   /** Write a new manifest text, and files it needs with it: shown at once, then saved as one step to undo. */
   const apply = async (next: string, needs: { path: string; bytes: Uint8Array }[] = [], label = 'Edit layout') => {
@@ -941,7 +1089,7 @@ export function useMamlScene(
     return true;
   };
 
-  return { manifests, manifest, scene, pages, config, error: parsed && !parsed.doc && !lastGood.current ? 'The manifest is not valid XML, so it cannot be drawn.' : error, text, elements: good?.elements ?? [], apply };
+  return { manifests, manifest, scene, pages, config, settings, error: parsed && !parsed.doc && !lastGood.current ? 'The manifest is not valid XML, so it cannot be drawn.' : error, text, elements: good?.elements ?? [], apply };
 }
 
 export type Scene = NonNullable<ReturnType<typeof useMamlScene>['scene']>;
@@ -1686,7 +1834,7 @@ export function MamlFit({ componentId, slot = 'main', wallpaper, without }: { co
   return (
     <div ref={box} className="maml-fit">
       {scene && scale > 0 ? (
-        <div className={`maml-frame ${scene.lock ? 'is-phone is-small' : ''}`} style={{ width: scene.w * scale, height: scene.h * scale }}>
+        <div className={`maml-frame ${scene.lock || scene.aod ? 'is-phone is-small' : ''}`} style={{ width: scene.w * scale, height: scene.h * scale }}>
           <MamlCanvas scene={scene} scale={scale} font={font} />
         </div>
       ) : (
@@ -1891,6 +2039,9 @@ export function nudge(value: string | null, d: number) {
 /** Takes pictures dropped on the lock screen being edited, at a point of the window. */
 export const lockDrop: { take: ((paths: string[], x: number, y: number) => void) | null } = { take: null };
 
+/** An always-on display is edited with a few notifications waiting, or their icons could not be placed. */
+const SOME_NEWS: PhoneState = { ...RESTING_PHONE, notices: NOTICES.slice(0, 3) };
+
 export function MamlPreview({ componentId }: { componentId: string }) {
   const project = useStore((s) => s.project)!;
   const [path, setPath] = useState<string | null>(null);
@@ -1900,7 +2051,14 @@ export function MamlPreview({ componentId }: { componentId: string }) {
   // Show the layout as while charging (battery_state 1), for charging rings and the like.
   const [charging, setCharging] = useState(false);
   const overrides = page || charging ? { ...(page ? { [page.name]: page.value } : {}), ...(charging ? { battery_state: 1 } : {}) } : null;
-  const live = useMamlScene(componentId, { path, animate: playing, overrides });
+  // Trying the layout out: time runs, the mouse is a finger, and the phone's state can be changed.
+  const trial = useMamlTest();
+  const testing = trial.path !== null && (path ?? trial.path) === trial.path;
+  const heldVariables = usePreviewGlobals((s) => s.customVariables);
+  const held = useMemo(() => previewVariableOverrides({}, heldVariables), [heldVariables]);
+  useTestClock();
+  useEffect(() => stopTest, [componentId]);
+  const live = useMamlScene(componentId, { path, state: componentId === 'aod' ? SOME_NEWS : undefined, animate: playing && !testing, overrides, test: testing ? { ...trial, start: page ? { [page.name]: page.value } : undefined, fixed: held } : null });
   const { manifests, manifest, scene, error, elements, text, pages } = live;
   const pageValue = pages ? (page && page.name === pages.name && pages.values.includes(page.value) ? page.value : pages.values[0]) : null;
   const sel = useMamlSelection();
@@ -1956,7 +2114,7 @@ export function MamlPreview({ componentId }: { componentId: string }) {
   const [flocking, setFlocking] = useState(false);
   const dropRef = useRef<typeof lockDrop.take>(null);
   useEffect(() => {
-    if (componentId !== 'lockscreen' && componentId !== 'widgets') return;
+    if (!isDrawnPart(componentId)) return;
     lockDrop.take = (...args) => dropRef.current?.(...args);
     return () => {
       lockDrop.take = null;
@@ -1972,7 +2130,7 @@ export function MamlPreview({ componentId }: { componentId: string }) {
   }, [pending, componentId, scene, text]);
 
   if (!manifests.length) {
-    if (componentId === 'lockscreen' || componentId === 'widgets') return <LockStarters font={font} widget={componentId === 'widgets'} />;
+    if (isDrawnPart(componentId)) return <LockStarters font={font} part={componentId} />;
     return (
       <div className="empty">
         <Info />
@@ -1981,10 +2139,12 @@ export function MamlPreview({ componentId }: { componentId: string }) {
       </div>
     );
   }
+  // A whole screen of the phone, not a widget on one.
+  const full = !!scene && (scene.lock || scene.aod);
   // The other pages sit beside the one being edited, smaller.
-  const others = pages && scene?.lock ? pages.values.filter((v) => v !== pageValue) : [];
+  const others = pages && scene?.lock && !testing ? pages.values.filter((v) => v !== pageValue) : [];
   const thumbK = others.length ? Math.min(0.42, 0.94 / others.length) : 0;
-  const refScene = showRef ? ref.scene : null;
+  const refScene = showRef && !testing ? ref.scene : null;
   const scale =
     scene && fit.w && fit.h
       ? refScene
@@ -2055,7 +2215,8 @@ export function MamlPreview({ componentId }: { componentId: string }) {
     }
     if (ords.length && (await live.apply(next, needs, ords.length > 1 ? `Add ${ords.length} pictures` : 'Add picture'))) selectMany(ords);
   };
-  const addPicture = () => void pickPictures(scene?.lock ? 'Pictures for the lock screen' : 'Pictures for the widget').then((paths) => addPictures(paths));
+  const partName = scene?.lock ? 'the lock screen' : scene?.aod ? 'the always-on display' : 'the widget';
+  const addPicture = () => void pickPictures(`Pictures for ${partName}`).then((paths) => addPictures(paths));
   dropRef.current = (paths, x, y) => {
     const r = canvasOf('main')?.getBoundingClientRect();
     void addPictures(paths, r && scale ? { x: (x - r.left) / scale, y: (y - r.top) / scale } : undefined);
@@ -2090,13 +2251,14 @@ export function MamlPreview({ componentId }: { componentId: string }) {
       ...(scene?.lock ? [{ label: 'Falling and floating pictures…', icon: CloudSnow, onSelect: () => setFlocking(true) }] : []),
       { heading: 'Live info' },
       ...info.map((b) => ({ label: b.label, icon: BASIC_ICON[b.id], onSelect: () => addBlock(b) })),
+      ...(scene?.aod && !text?.includes(`name="${NOTICES_BLOCK.binder!.name}"`) ? [{ label: NOTICES_BLOCK.label, icon: Bell, onSelect: () => addBlock(NOTICES_BLOCK) }] : []),
       { heading: 'Widgets' },
-      ...LOCK_BLOCKS.filter((b) => scene?.lock || b.id !== 'charging').map((b) => ({ label: b.label, icon: WIDGET_ICON[b.id] ?? Package, onSelect: () => addBlock(b) })),
+      ...LOCK_BLOCKS.filter((b) => scene?.lock || (scene?.aod ? b.id === 'battery' : b.id !== 'charging')).map((b) => ({ label: b.label, icon: WIDGET_ICON[b.id] ?? Package, onSelect: () => addBlock(b) })),
       ...(scene?.lock ? (['separator', { label: 'More widgets in the recipe gallery…', icon: Sparkles, onSelect: () => openGuide('recipes') }] as const) : []),
     ]);
   };
   const dir = manifest.path.replace(/manifest\.xml$/i, '');
-  const pageLabel = pages && pageValue !== null ? `page ${pages.values.indexOf(pageValue) + 1}` : scene?.lock ? 'the lock screen' : 'the widget';
+  const pageLabel = pages && pageValue !== null ? `page ${pages.values.indexOf(pageValue) + 1}` : partName;
   const mainFiles = () => slotReader(project.files, 'main', dir);
   const refDir = ref.manifest ? ref.manifest.path.replace(/manifest\.xml$/i, '') : '';
   const refFiles = () => slotReader(reference?.files ?? [], 'ref', refDir);
@@ -2214,7 +2376,7 @@ export function MamlPreview({ componentId }: { componentId: string }) {
     if (t && t !== document.body && (!t.closest('.maml') || t.closest('input, textarea, select, [contenteditable="true"], .cm-editor'))) return;
     const key = e.key.toLowerCase();
     const mine = selected === null ? extra : [selected, ...extra.filter((o) => o !== selected)];
-    if (key === 'g' && scene?.lock) {
+    if (key === 'g' && full) {
       // Ctrl+G groups the selection, Ctrl+Shift+G takes a group apart.
       e.preventDefault();
       if (e.shiftKey) mine.filter((o) => isUserGroup(elements[o])).slice(0, 1).forEach(ungroupSel);
@@ -2281,6 +2443,18 @@ export function MamlPreview({ componentId }: { componentId: string }) {
     // Every piece after the group's start tag moves up by one.
     void live.apply(next).then((ok) => ok !== false && selectMany(kids.filter((k) => DRAWABLE.has(elements[k]?.tagName ?? '') || CONTAINERS.has(elements[k]?.tagName ?? '')).map((k) => k - 1)));
   };
+  const tryOut = () => {
+    const globals = usePreviewGlobals.getState();
+    const phone = globalPhone(globals.variables);
+    select(null);
+    startTest(manifest.path, previewDate(new Date(), globals.timeMinutes), { ...phone, ...(charging ? { power: 1 } : {}), ...(scene?.aod ? { notices: SOME_NEWS.notices } : {}) });
+  };
+  /** Back to editing, on the page the test ended on. */
+  const endTest = () => {
+    const at = pages && Number(scene?.vars.get(pages.name));
+    if (pages && at !== null && pages.values.includes(at)) setPage({ name: pages.name, value: at });
+    stopTest();
+  };
   const commit = (ord: number, attrs: Record<string, string | null>) => (text === null ? Promise.resolve(false) : live.apply(setAttributes(text, ord, attrs)));
   const edit = (ord: number, change: CanvasEdit) => {
     const el = elements[ord];
@@ -2341,7 +2515,7 @@ export function MamlPreview({ componentId }: { componentId: string }) {
     <div className="maml">
       <div className="maml-bar">
         {manifests.length > 1 && (
-          <select className="select" value={manifest.path} onChange={(e) => (setPath(e.target.value), select(null))} aria-label="Layout">
+          <select className="select" value={manifest.path} onChange={(e) => (stopTest(), setPath(e.target.value), select(null))} aria-label="Layout">
             {manifests.map((m) => (
               <option key={m.path} value={m.path}>
                 {m.path.replace(/!?\/?manifest\.xml$/i, '').replace('!/', ' › ')}
@@ -2349,7 +2523,7 @@ export function MamlPreview({ componentId }: { componentId: string }) {
             ))}
           </select>
         )}
-        {pages && scene?.lock && (
+        {pages && scene?.lock && !testing && (
           <div className="segmented" role="group" aria-label="Lock screen page" title="This lock screen has several pages (a swipe or tap switches between them on the phone). Pick the one to edit.">
             {pages.values.map((v, i) => (
               <button key={v} aria-pressed={pageValue === v} onClick={() => (setPage({ name: pages.name, value: v }), select(null))}>
@@ -2358,12 +2532,12 @@ export function MamlPreview({ componentId }: { componentId: string }) {
             ))}
           </div>
         )}
-        {scene && (
+        {scene && !testing && (
           <button className="btn btn-sm btn-primary" onClick={openAdd} title="Add text, a clock, shapes, a picture or a widget">
             <Plus /> Add
           </button>
         )}
-        {scene?.lock && (
+        {scene?.lock && !testing && (
           <>
             <button className="btn btn-sm" onClick={() => void changeLockWallpaper()} title="Use another picture behind everything">
               <WallpaperIcon /> Wallpaper…
@@ -2379,11 +2553,20 @@ export function MamlPreview({ componentId }: { componentId: string }) {
             </button>
           </>
         )}
-        <button className="btn btn-sm" onClick={() => setPlaying((p) => !p)} title={playing ? 'Stop animations to edit in the resting pose' : 'Play the layout’s animations'}>
-          {playing ? <Pause /> : <Play />} {playing ? 'Stop animations' : 'Play animations'}
-        </button>
-        {scene?.lock && <AlignToggle />}
-        <span className="muted">Click a piece to edit it, drag to move it (Alt flips snapping). Drag on an empty spot or Shift+click to select several, Ctrl+G to group them (double-click a group to reach a piece inside). Right-click to save, copy or paste.{scene ? ` ${scene.w} × ${scene.h}` : ''}</span>
+        {scene && (
+          <button className="btn btn-sm" aria-pressed={testing} onClick={testing ? endTest : tryOut} title={testing ? 'Back to editing' : 'Use it as on the phone: tap and swipe it, play music, get notifications, turn the screen off'}>
+            {testing ? <X /> : <Hand />} {testing ? 'Stop testing' : 'Try it out'}
+          </button>
+        )}
+        {!testing && (
+          <>
+            <button className="btn btn-sm" onClick={() => setPlaying((p) => !p)} title={playing ? 'Stop animations to edit in the resting pose' : 'Play the layout’s animations'}>
+              {playing ? <Pause /> : <Play />} {playing ? 'Stop animations' : 'Play animations'}
+            </button>
+            {full && <AlignToggle />}
+            <span className="muted">Click a piece to edit it, drag to move it (Alt flips snapping). Drag on an empty spot or Shift+click to select several, Ctrl+G to group them (double-click a group to reach a piece inside). Right-click to save, copy or paste.{scene ? ` ${scene.w} × ${scene.h}` : ''}</span>
+          </>
+        )}
         {scene && scene.unknown.length > 0 && (
           <span className="badge badge-warn" title={`Drawn on the phone but not here: ${scene.unknown.join(', ')}`}>
             <AlertTriangle /> {scene.unknown.join(', ')} not drawn here
@@ -2391,71 +2574,88 @@ export function MamlPreview({ componentId }: { componentId: string }) {
         )}
       </div>
       <div className="maml-body">
-        {scene?.lock && invOpen && <InventoryPanel target={pageLabel} onAdd={(item) => void addItem(item)} onAddBlock={addBlock} onClose={() => toggleInv(false)} />}
-        <div className="maml-stage" ref={box}>
-          {scene?.lock && <KeyCast area={box} />}
-          {error ? (
-            <div className="banner banner-err">{error}</div>
-          ) : !scene || !scale ? (
-            <Loader2 className="spin" />
-          ) : (
-            <div className="maml-pages">
-              <div className={`maml-frame is-main ${scene.lock ? 'is-phone' : ''}`} data-drop-lock style={{ width: scene.w * scale, height: scene.h * scale, ...(scene.lock || componentId !== 'widgets' ? {} : homeBehind(findWallpaper(project.files, false), scene.w * scale)) }}>
-                <MamlCanvas scene={scene} scale={scale} font={font} selected={selected} extra={extra} onSelect={select} onSelectMany={selectMany} onEdit={edit} onContext={scene.lock ? mainContext : undefined} lift={lift} />
-              </div>
-              {refScene && reference && (
-                <div className="maml-ref">
-                  <div className="maml-ref-head" title="Right-click a piece to copy it over to your lock screen or save it to the inventory. Shift+click or drag to pick several.">
-                    <ArrowLeftRight />
-                    <strong className="ellipsis" title={reference.title}>
-                      {reference.title}
-                    </strong>
-                    {ref.pages && (
-                      <div className="segmented" role="group" aria-label="Page of the other theme">
-                        {ref.pages.values.map((v, i) => (
-                          <button key={v} aria-pressed={refPageValue === v} onClick={() => setRefPage({ name: ref.pages!.name, value: v })}>
-                            {i + 1}
-                          </button>
-                        ))}
+        {scene?.lock && invOpen && !testing && <InventoryPanel target={pageLabel} onAdd={(item) => void addItem(item)} onAddBlock={addBlock} onClose={() => toggleInv(false)} />}
+        <div className="maml-mid">
+          <div className="maml-stage" ref={box}>
+            {full && !testing && <KeyCast area={box} />}
+            {error ? (
+              <div className="banner banner-err">{error}</div>
+            ) : !scene || !scale ? (
+              <Loader2 className="spin" />
+            ) : (
+              <div className="maml-pages">
+                <div className={`maml-frame is-main ${full ? 'is-phone' : ''}`} data-drop-lock style={{ width: scene.w * scale, height: scene.h * scale, ...(componentId !== 'widgets' ? {} : homeBehind(findWallpaper(project.files, false), scene.w * scale)) }}>
+                  {testing && scene.view ? (
+                    <>
+                      <div style={{ opacity: scene.aod ? 1 : scene.view.unlocked ? 0.2 : 1 - aodShare(scene.view) }}>
+                        <MamlCanvas scene={scene} scale={scale} font={font} />
                       </div>
-                    )}
-                    <button className="tb-icon" aria-label="Close the theme beside" onClick={() => setBeside(false)}>
-                      <X />
-                    </button>
-                  </div>
-                  <div className="maml-frame is-ref is-phone" style={{ width: refScene.w * scale, height: refScene.h * scale }}>
-                    <MamlCanvas
-                      scene={refScene}
-                      scale={scale}
-                      font={refFont}
-                      selected={refSel[0] ?? null}
-                      extra={refSel.slice(1)}
-                      onSelect={(o) => setRefSel(o === null ? [] : [o])}
-                      onSelectMany={setRefSel}
-                      onContext={refContext}
-                    />
-                  </div>
+                      {scene.lock && <AodPreview view={scene.view} width={scene.w * scale} height={scene.h * scale} font={font} />}
+                      <TestGlass view={scene.view} scale={scale} />
+                    </>
+                  ) : (
+                    <MamlCanvas scene={scene} scale={scale} font={font} selected={selected} extra={extra} onSelect={select} onSelectMany={selectMany} onEdit={edit} onContext={full ? mainContext : undefined} lift={lift} />
+                  )}
                 </div>
-              )}
-              {!refScene && pages && others.length > 0 && (
-                <div className="maml-page-thumbs">
-                  {others.map((v) => (
-                    <LockPageThumb
-                      key={v}
-                      path={manifest.path}
-                      page={{ name: pages.name, value: v }}
-                      label={`Page ${pages.values.indexOf(v) + 1}`}
-                      scale={scale * thumbK}
-                      font={font}
-                      onOpen={() => (setPage({ name: pages.name, value: v }), select(null))}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                {refScene && reference && (
+                  <div className="maml-ref">
+                    <div className="maml-ref-head" title="Right-click a piece to copy it over to your lock screen or save it to the inventory. Shift+click or drag to pick several.">
+                      <ArrowLeftRight />
+                      <strong className="ellipsis" title={reference.title}>
+                        {reference.title}
+                      </strong>
+                      {ref.pages && (
+                        <div className="segmented" role="group" aria-label="Page of the other theme">
+                          {ref.pages.values.map((v, i) => (
+                            <button key={v} aria-pressed={refPageValue === v} onClick={() => setRefPage({ name: ref.pages!.name, value: v })}>
+                              {i + 1}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button className="tb-icon" aria-label="Close the theme beside" onClick={() => setBeside(false)}>
+                        <X />
+                      </button>
+                    </div>
+                    <div className="maml-frame is-ref is-phone" style={{ width: refScene.w * scale, height: refScene.h * scale }}>
+                      <MamlCanvas
+                        scene={refScene}
+                        scale={scale}
+                        font={refFont}
+                        selected={refSel[0] ?? null}
+                        extra={refSel.slice(1)}
+                        onSelect={(o) => setRefSel(o === null ? [] : [o])}
+                        onSelectMany={setRefSel}
+                        onContext={refContext}
+                      />
+                    </div>
+                  </div>
+                )}
+                {!refScene && pages && others.length > 0 && (
+                  <div className="maml-page-thumbs">
+                    {others.map((v) => (
+                      <LockPageThumb
+                        key={v}
+                        path={manifest.path}
+                        page={{ name: pages.name, value: v }}
+                        label={`Page ${pages.values.indexOf(v) + 1}`}
+                        scale={scale * thumbK}
+                        font={font}
+                        onOpen={() => (setPage({ name: pages.name, value: v }), select(null))}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+          {testing && <TestTimeline />}
         </div>
-        <MamlInspector manifest={manifest} text={text} elements={elements} selected={selected} extra={extra} scene={scene} onSelect={select} onSelectMany={selectMany} onCommit={commit} onSave={scene?.lock ? (ords) => save('main', ords) : undefined} onGroup={scene?.lock ? groupSel : undefined} onUngroup={scene?.lock ? ungroupSel : undefined} onMotion={move} />
+        {testing && scene?.view ? (
+          <MamlStatePanel view={scene.view} lock={scene.lock} settings={live.settings} />
+        ) : (
+          <MamlInspector manifest={manifest} text={text} elements={elements} selected={selected} extra={extra} scene={scene} onSelect={select} onSelectMany={selectMany} onCommit={commit} onSave={full ? (ords) => save('main', ords) : undefined} onGroup={full ? groupSel : undefined} onUngroup={full ? ungroupSel : undefined} onMotion={move} />
+        )}
       </div>
       {flocking && <FlockDialog font={font} onAdd={addFlock} onClose={() => setFlocking(false)} />}
     </div>

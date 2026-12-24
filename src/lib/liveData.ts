@@ -41,14 +41,22 @@ export function weatherWords(code: number): string {
   return 'Cloudy';
 }
 
-/** A rough condition number for icon pictures (0 clear, 1 cloudy, 2 rain, 3 snow, 4 storm, 5 fog). */
+/** WMO weather code → the number Xiaomi's Weather app uses for that weather (docs/maml/variables.md lists them). */
 export function weatherType(code: number): number {
-  if (code === 0 || code === 1) return 0;
-  if (code === 45 || code === 48) return 5;
-  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return 2;
-  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return 3;
-  if (code >= 95) return 4;
-  return 1;
+  if (code <= 1) return 0;
+  if (code === 2) return 1;
+  if (code === 45 || code === 48) return 3;
+  if (code === 56 || code === 57 || code === 66 || code === 67) return 12;
+  if (code >= 51 && code <= 61) return 11;
+  if (code === 63) return 10;
+  if (code === 65) return 9;
+  if (code >= 80 && code <= 82) return 8;
+  if (code === 73) return 16;
+  if (code === 75) return 15;
+  if (code >= 71 && code <= 77) return 17;
+  if (code === 85 || code === 86) return 14;
+  if (code >= 95) return 7;
+  return 2;
 }
 
 /** Wind speed in km/h → Beaufort level, as the Weather app reports it. */

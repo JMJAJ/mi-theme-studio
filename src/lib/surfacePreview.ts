@@ -289,13 +289,20 @@ const DENSITY_RANK = ['xxhdpi', 'xxxhdpi', 'nxhdpi', 'xhdpi', 'hdpi', 'mdpi'];
 const rank = (f: FileInfo) => DENSITY_RANK.indexOf(f.density ?? '') + 1 || 9;
 
 const indexed = new WeakMap<FileInfo[], Map<string, FileInfo>>();
+const DRAWN_PARTS: ReadonlySet<string> = new Set(Object.values(PARTS));
 
 /** The theme's pictures by part, mode and name, best density for a 1080-pixel phone first. */
 export function pictureIndex(files: FileInfo[]): Map<string, FileInfo> {
   const done = indexed.get(files);
   if (done) return done;
+  const map = indexPictures(files, DRAWN_PARTS);
+  indexed.set(files, map);
+  return map;
+}
+
+/** The same for other parts of the theme. */
+export function indexPictures(files: FileInfo[], parts: ReadonlySet<string>): Map<string, FileInfo> {
   const map = new Map<string, FileInfo>();
-  const parts = new Set<string>(Object.values(PARTS));
   for (const f of files) {
     if (f.kind !== 'image') continue;
     const [outer, inner] = splitNested(f.path);
@@ -306,8 +313,22 @@ export function pictureIndex(files: FileInfo[]): Map<string, FileInfo> {
     const known = map.get(key);
     if (!known || rank(f) < rank(known)) map.set(key, f);
   }
-  indexed.set(files, map);
   return map;
+}
+
+/** Every name the spots know, in both modes: what each colour and picture of an app paints. */
+export function spotNames(): { slot: SlotId; kind: 'color' | 'picture'; part: string; name: string }[] {
+  const out: { slot: SlotId; kind: 'color' | 'picture'; part: string; name: string }[] = [];
+  for (const slot of SLOT_IDS) {
+    const { colors = [], pictures = [], series = [''] } = SLOTS[slot];
+    const add = (kind: 'color' | 'picture', ref: string) => {
+      const { part, name, exact } = parse(ref);
+      for (const n of new Set([...namesFor(name, exact, 'light'), ...namesFor(name, exact, 'night')])) out.push({ slot, kind, part, name: n });
+    };
+    for (const ref of colors) add('color', ref);
+    for (const ref of pictures) for (const item of series) add('picture', ref.replace('*', item));
+  }
+  return out;
 }
 
 /** Colours that real themes only know with a light and a dark version, apart from the ones named `miuix_…`. */

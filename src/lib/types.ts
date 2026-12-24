@@ -576,6 +576,76 @@ export interface PrepareThemeManagerResult {
   steps: string[];
 }
 
+/** An app opened in the stock resource browser. */
+export interface StockInfo {
+  package: string;
+  name: string;
+  version: string;
+  path: string;
+  /** Unpacked into a folder. */
+  folder: boolean;
+  /** Read from the phone and kept by this app. */
+  kept: boolean;
+}
+
+/** A colour of an app in one mode. */
+export interface StockShade {
+  /** `#aarrggbb`; null when the app's own style decides it. */
+  value: string | null;
+  /** The colour it takes its value from. */
+  from?: string;
+  /** Names of the colours it switches between, for the states of a button. */
+  states?: string[];
+}
+
+export interface StockColor {
+  name: string;
+  light: StockShade;
+  /** Only when dark mode differs. */
+  night?: StockShade;
+}
+
+export interface StockPicture {
+  name: string;
+  /** `drawn`: from an XML file, `plain`: one colour. */
+  kind: 'bitmap' | 'nine' | 'drawn' | 'plain';
+  /** Dark mode has one of its own. */
+  night: boolean;
+}
+
+export interface StockList {
+  colors: StockColor[];
+  sizes: { name: string; value: string }[];
+  pictures: StockPicture[];
+}
+
+export interface StockOpened {
+  info: StockInfo;
+  list: StockList;
+}
+
+/** An app found in a folder. */
+export interface StockFound {
+  path: string;
+  package: string;
+  file: string;
+  bytes: number;
+}
+
+export interface StockDetails {
+  picture: {
+    /** Pixels of a theme picture that shows at the same size. */
+    width: number | null;
+    height: number | null;
+    format: string;
+    /** What it switches between or is put together from. */
+    parts: string[];
+    copies: boolean;
+  } | null;
+  /** The layouts, styles and drawings that use it, layouts first. */
+  uses: { kind: string; name: string; via?: string }[];
+}
+
 /** An opened Android icon pack (.apk). */
 export interface IconPackInfo {
   name: string;
@@ -591,6 +661,31 @@ export type IconShape = 'squircle' | 'circle' | 'rounded' | 'square';
 export interface IconPackStyle {
   tint: string | null;
   background: { shape: IconShape; color: string; scale: number } | null;
+}
+
+/** What a pack puts around icons it does not have, as PNG files of a theme. */
+export interface IconPackLook {
+  /** Plates; a launcher takes one of them for every app, a theme has one. */
+  patterns: number[][];
+  mask: number[] | null;
+  border: number[] | null;
+  /** Size of the app's icon on the plate. */
+  scale: number;
+}
+
+/** Use the pack's look for apps without an icon. */
+export interface LookChoice {
+  pattern: number;
+  configPath: string;
+  config: string;
+}
+
+/** The icon an app (`.apk`) brings along. */
+export interface AppIcon {
+  name: string;
+  package: string;
+  png: number[];
+  layered: boolean;
 }
 
 export interface IconPackImport {

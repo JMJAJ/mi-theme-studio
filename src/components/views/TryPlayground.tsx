@@ -397,12 +397,12 @@ const STATES: [number, string][] = [
   [1, 'Charging'],
   [3, 'Full'],
 ];
-// Description, temperature and condition number (0 clear, 1 cloudy, 2 rain, 3 snow), as the Weather app would share them.
+// Description, temperature and condition number (0 clear, 1 cloudy, 10 rain, 16 snow), as the Weather app would share them.
 const WEATHER: [string, number, number][] = [
   ['Clear', 18, 0],
-  ['Rain', 9, 2],
+  ['Rain', 9, 10],
   ['Cloudy', 14, 1],
-  ['Snow', -2, 3],
+  ['Snow', -2, 16],
 ];
 const simRange = (t: number) => `${t - 4}℃~${t + 3}℃`;
 

@@ -25,6 +25,8 @@ const ANIM = ['repeat', 'delay', 'initPause', 'loop', 'tag'];
 /** Each element: what it is (for hover and the completion list) and its attributes. */
 const TAGS: { name: string; info: string; attrs?: (string | { name: string; values?: string[] })[] }[] = [
   { name: 'Lockscreen', info: 'The root of a lock screen layout.', attrs: ['version', 'frameRate', 'screenWidth', 'displayDesktop', 'useVariableUpdater', BOOL('vibrate'), 'compatibleVersion'] },
+  { name: 'Clock', info: 'The root of a home screen clock.', attrs: ['version', 'frameRate', 'screenWidth', { name: 'type', values: ['awesome'] }, 'useVariableUpdater', 'resDensity', BOOL('scaleByDensity')] },
+  { name: 'Aod', info: 'The root of an always-on display.', attrs: ['version', 'frameRate', 'screenWidth'] },
   { name: 'Var', info: 'A named value (a formula) other pieces read as #name or @name.', attrs: ['name', 'expression', { name: 'type', values: ['number', 'string', 'number[]', 'string[]'] }, BOOL('const'), 'threshold', 'values'] },
   { name: 'VariableBinders', info: 'Holds the data sources (weather, steps…).' },
   { name: 'ContentProviderBinder', info: 'Reads rows from an app’s data (weather, health…) into variables.', attrs: ['name', 'uri', 'columns', 'where', 'order', 'countName', 'dependency'] },
@@ -109,7 +111,7 @@ const ATTR_INFO: Record<string, string> = {
 
 const SCHEMA: ElementSpec[] = TAGS.map((t) => ({
   name: t.name,
-  top: t.name === 'Lockscreen',
+  top: ['Lockscreen', 'Clock', 'Aod'].includes(t.name),
   attributes: t.attrs,
   completion: { info: t.info, type: 'type' },
 }));

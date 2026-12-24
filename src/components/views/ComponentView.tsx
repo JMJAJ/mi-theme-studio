@@ -1,15 +1,18 @@
 import { useMemo, useState } from 'react';
-import { Archive, Crop, Download, Images, PanelTop, Scissors, Package, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Crop, Download, FilePlus2, Images, PanelTop, Scissors, Package, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { resourceUrl } from '../../lib/api';
 import { displayFolder, extension, fileName, parentOf } from '../../lib/paths';
 import { dimensions, formatBytes, plural } from '../../lib/format';
 import type { FileInfo } from '../../lib/types';
 import { getState, useStore } from '../../state/store';
 import * as A from '../../state/actions';
+import { openNewPart } from '../../state/newPart';
 import { openContextMenu, type MenuItem } from '../common/Menu';
 import { componentIcon } from '../common/icons';
 import { IconCoverage } from './IconCoverage';
+import { IconMaskEditor } from './IconMaskEditor';
 import { IconPackDialog, pickIconPack } from './IconPackDialog';
+import { isDrawnPart } from './LockMaker';
 import { MamlPreview } from './MamlPreview';
 import { AppGallery, openPicture } from './PictureTools';
 import { openPreviews } from './PreviewGenerator';
@@ -28,8 +31,8 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
   const [density, setDensity] = useState('all');
   const [sort, setSort] = useState<Sort>('name');
   const [bg, setBg] = useState<'checker' | 'bg-dark' | 'bg-light'>('checker');
-  const hasLayout = componentId === 'lockscreen' || componentId === 'widgets';
-  const [pane, setPane] = useState<'files' | 'gallery' | 'apps' | 'live'>(hasLayout ? 'live' : componentId === 'icons' ? 'gallery' : 'files');
+  const hasLayout = isDrawnPart(componentId);
+  const [pane, setPane] = useState<'files' | 'gallery' | 'others' | 'apps' | 'live'>(hasLayout ? 'live' : componentId === 'icons' ? 'gallery' : 'files');
 
   const [iconPack, setIconPack] = useState<string | null>(null);
 
@@ -125,11 +128,14 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
             <button role="tab" aria-pressed={pane === 'gallery'} onClick={() => setPane('gallery')}>
               All apps
             </button>
+            <button role="tab" aria-pressed={pane === 'others'} onClick={() => setPane('others')} title="The plate, shape, size and colours for apps the theme has no icon for">
+              Apps without an icon
+            </button>
+            <button role="tab" aria-pressed={pane === 'apps'} onClick={() => setPane('apps')} title="Which apps have an icon in this theme, on your phone or in general">
+              Coverage
+            </button>
             <button role="tab" aria-pressed={pane === 'files'} onClick={() => setPane('files')}>
               Icon files
-            </button>
-            <button role="tab" aria-pressed={pane === 'apps'} onClick={() => setPane('apps')}>
-              Apps on your phone
             </button>
           </div>
           <span className="grow" />
@@ -158,18 +164,13 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
             <AppGallery wide onPick={openPicture} />
           </div>
         </div>
+      ) : componentId === 'icons' && pane === 'others' ? (
+        <div className="view">
+          <IconMaskEditor />
+        </div>
       ) : componentId === 'icons' && pane === 'apps' ? (
         <div className="view">
-          {needsArchive ? (
-            <div className="view-pad">
-              <div className="banner banner-info">
-                <Archive />
-                <span>Add the Icons part first, then come back to add icons for your apps.</span>
-              </div>
-            </div>
-          ) : (
-            <IconCoverage files={files} folder={iconFolder} />
-          )}
+          <IconCoverage files={files} folder={iconFolder} container={needsArchive ? def.defaultRoot : null} onLook={() => setPane('others')} />
         </div>
       ) : (
       <>
@@ -217,6 +218,11 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
             <Images /> Draw from this theme…
           </button>
         )}
+        {componentId === 'apps' && (
+          <button className="btn btn-sm" onClick={() => openNewPart('apps')} title="Colour files for more apps, in your theme's colours or empty">
+            <FilePlus2 /> New app part…
+          </button>
+        )}
         {!homeless && (
           <button className="btn btn-sm btn-primary" onClick={() => void addFiles()}>
             <Plus /> Add files
@@ -255,6 +261,11 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
                 {PART_SCREEN[componentId] && (
                   <button className="btn btn-primary" onClick={() => editOnPhone(componentId)}>
                     <PanelTop /> Edit on the phone
+                  </button>
+                )}
+                {componentId === 'apps' && (
+                  <button className="btn" onClick={() => openNewPart('apps')}>
+                    <FilePlus2 /> New app part
                   </button>
                 )}
                 {!homeless && (
@@ -330,7 +341,7 @@ export function ComponentView({ componentId, embedded = false }: { componentId: 
       </div>
       </>
       )}
-      {iconPack && <IconPackDialog path={iconPack} files={files} folder={iconFolder} container={needsArchive ? def.defaultRoot : null} onClose={() => setIconPack(null)} />}
+      {iconPack && <IconPackDialog path={iconPack} files={files} folder={iconFolder} container={needsArchive ? def.defaultRoot : null} onCoverage={() => setPane('apps')} onClose={() => setIconPack(null)} />}
     </div>
   );
 }

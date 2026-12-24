@@ -9,6 +9,7 @@ import { api, errorMessage } from '../lib/api';
 import { applyEdits, countEdits, darkRow, nightOf, pairColors, sameColor, valueOf, valuesFile, withEdit, type ColorEdits, type ColorRow, type Mode } from '../lib/colorTokens';
 import type { SchemeColor } from '../lib/colorScheme';
 import { themeSizes, type SizeSet } from '../lib/sizeTokens';
+import { themeDimens, type ThemeDimens } from '../lib/stockModel';
 import type { SlotId, SurfaceId } from '../lib/surfacePreview';
 import { plural } from '../lib/format';
 import type { FileInfo, ProjectSnapshot } from '../lib/types';
@@ -23,6 +24,8 @@ interface ColorsState {
   rows: ColorRow[];
   /** Sizes of the control center and the volume panel in each mode's file. */
   sizes: Record<Mode, SizeSet>;
+  /** Every size the theme sets, in any part. */
+  dimens: ThemeDimens;
   /** Sizes being dragged, on top of what the files say in both modes. */
   sizeDraft: SizeSet;
   error: string | null;
@@ -43,11 +46,12 @@ interface ColorsState {
 }
 
 const NO_SIZES: Record<Mode, SizeSet> = { light: {}, night: {} };
+const NO_DIMENS: ThemeDimens = new Map();
 
-export const useColors = create<ColorsState>(() => ({ stamp: null, rows: [], sizes: NO_SIZES, sizeDraft: {}, error: null, surface: 'shade', mode: 'light', row: null, spot: null, apart: new Set(), moved: {}, filter: 'all', scheme: null }));
+export const useColors = create<ColorsState>(() => ({ stamp: null, rows: [], sizes: NO_SIZES, dimens: NO_DIMENS, sizeDraft: {}, error: null, surface: 'shade', mode: 'light', row: null, spot: null, apart: new Set(), moved: {}, filter: 'all', scheme: null }));
 
 /** Another theme was opened: its colours have the same names, but nothing picked for the last one applies. */
-export const forgetPicks = () => useColors.setState({ stamp: null, rows: [], sizes: NO_SIZES, sizeDraft: {}, row: null, spot: null, apart: new Set(), moved: {}, filter: 'all', scheme: null });
+export const forgetPicks = () => useColors.setState({ stamp: null, rows: [], sizes: NO_SIZES, dimens: NO_DIMENS, sizeDraft: {}, row: null, spot: null, apart: new Set(), moved: {}, filter: 'all', scheme: null });
 
 const sourcesOf = (project: ProjectSnapshot | null): FileInfo[] => (project?.files ?? []).filter((f) => valuesFile(f.path) !== null);
 const stampOf = (files: FileInfo[]) => files.map((f) => `${f.path}:${f.rev}`).join('|');
@@ -66,7 +70,7 @@ export function encodeTexts(texts: Record<string, string>, boms: ReadonlySet<str
 
 /** Take over texts just written, so the screens do not wait for them to be read back. */
 export function adoptTexts(texts: Record<string, string>) {
-  useColors.setState({ stamp: stampOf(sourcesOf(getState().project)), rows: pairColors(texts), sizes: themeSizes(texts), sizeDraft: {}, error: null });
+  useColors.setState({ stamp: stampOf(sourcesOf(getState().project)), rows: pairColors(texts), sizes: themeSizes(texts), dimens: themeDimens(texts), sizeDraft: {}, error: null });
 }
 
 async function readAll(files: FileInfo[]) {
@@ -99,7 +103,7 @@ async function refresh(project: ProjectSnapshot | null) {
     if (reading !== stamp) return;
     const rows = pairColors(texts);
     setState((s) => ({ colorEdits: stillNeeded(s.colorEdits, rows) }));
-    useColors.setState((s) => ({ stamp, rows, sizes: themeSizes(texts), sizeDraft: {}, error: null, row: rows.some((r) => r.id === s.row) ? s.row : null }));
+    useColors.setState((s) => ({ stamp, rows, sizes: themeSizes(texts), dimens: themeDimens(texts), sizeDraft: {}, error: null, row: rows.some((r) => r.id === s.row) ? s.row : null }));
   } catch (error) {
     if (reading === stamp) useColors.setState({ error: errorMessage(error) });
   } finally {

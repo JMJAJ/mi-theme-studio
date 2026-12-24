@@ -178,6 +178,9 @@ describe('colours for icon sets', () => {
     expect(parseInt(second.slice(5, 7), 16)).toBeGreaterThan(parseInt(second.slice(1, 3), 16));
     expect(paletteOf(pixels).length).toBeGreaterThanOrEqual(3);
     expect(paletteOf([128, 128, 128, 255])).toHaveLength(1);
+    // Neither do a few coloured specks in a black and white photo.
+    const photo = Array.from({ length: 4000 }, (_, i) => (i < 2 ? [200, 200, 20, 255] : [90, 90, 90, 255])).flat();
+    expect(paletteOf(photo)).toEqual(paletteOf([128, 128, 128, 255]));
   });
 
   it('differ between neighbours, beside and below', () => {

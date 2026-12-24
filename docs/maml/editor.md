@@ -5,10 +5,10 @@
 ## Open a lock screen
 
 1. Open a theme (`.mtz`) or start a new one.
-2. On the **Design** board, open the **Lock screen** card (clocks and widgets with a `manifest.xml` work the same way).
+2. On the **Design** board, open the **Lock screen** card (**Clocks & widgets** and **Always-on display** work the same way).
 3. Pick the **Preview** tab at the top. **Files** shows the raw files instead.
 
-If the card says *Nothing to draw yet*, the part has no `manifest.xml`. Use **Swap from another theme…** to take a whole lock screen from another theme, or add the files yourself (a starter is in [examples/starter/manifest.xml](examples/starter/manifest.xml)).
+A part the theme does not have yet shows ready layouts to start from; click one and change it. **New part…** on the Design board has the same ones, also to replace a part. **Swap from another theme…** takes a whole one from another theme.
 
 ### The toolbar
 
@@ -20,8 +20,28 @@ If the card says *Nothing to draw yet*, the part has no `manifest.xml`. Use **Sw
 | **Open theme beside…** | Opens another theme next to yours. Right-click its pieces to copy them over, code and pictures included. |
 | **Charging** | Draws the screen as if the phone were charging (`#battery_state = 1`), to check charging-only pieces. |
 | **Play animations** | Runs the layout's animations. Stop them to edit the resting pose. |
+| **Try it out** | Use the layout as on the phone: tap, swipe, play music, get notifications, turn the screen off. See [Try it out](#try-it-out). |
 
 A yellow badge such as *Video not drawn here* lists elements the phone draws but the preview can't.
+
+## Try it out
+
+Press **Try it out** above the preview and the mouse becomes a finger: tap, double-tap, hold and swipe. Buttons run their commands, sliders and unlockers follow the finger, and the screen unlocks when the layout says so. Nothing you do here changes the theme.
+
+The panel on the right plays the phone:
+
+| Control | What it does |
+| --- | --- |
+| *Morning*, *Busy day*, *Listening*… | A whole situation at once: time, battery, music, notifications, weather. |
+| **Screen** | Turn it off and wake it, to see the way to the always-on display and back. A theme without its own always-on layout gets a plain clock there. |
+| **Time**, **Battery**, **Music**, **Notifications**, **Weather**, messages and calls | One thing at a time. |
+| **The theme's own settings** | The switches and choices of [config.xml](variables.md#theme-settings-configxml). |
+| **What happened** | Every tap, command and animation, with the moment it ran. Click a line to go back there. Lines in yellow point at things that will not work, such as a variable that is reset on every frame. |
+| **Variables now** | What each variable holds at this moment. |
+
+The bar under the phone is a timeline. Drag it to see any moment again, step one frame at a time, or slow everything down to a tenth. The same moment always looks the same, and the replay button does all you did once more, so you can change the layout and watch what is different. If you go back and do something else, that replaces what came after.
+
+It is a close copy of how the phone runs a layout, not the phone itself. Commands it cannot carry out are listed at the top of the panel. It needs no phone and no internet.
 
 ## Select, move, resize
 
@@ -111,5 +131,24 @@ Each one is added to the page you are editing, from about 30% down the screen an
 ## Edit the code directly
 
 **Show in code**, or the **Files** tab → `manifest.xml`, opens the XML editor with live well-formedness checks. The preview follows when you save. Everything in this guide can be typed there too.
+
+## Always-on display
+
+What a phone shows with its screen off. The part is called `aod` and holds two files:
+
+| File | What it is |
+| --- | --- |
+| `content/manifest.xml` | The layout. Its root is `<Aod>` instead of `<Lockscreen>`; everything else is the same. Pictures go beside it. |
+| `aod_description.xml` | Which switches people get for it on the phone (battery, notifications, lunar calendar), and whether they start on. |
+
+The layout reads the switches as `#battery_enable`, `#notification_enable` and `#lunar_calendar_enable`:
+
+```xml
+<Text x="540" y="2180" align="center" size="38" textExp="#battery_level+'%'" visibility="#battery_enable"/>
+```
+
+**Add › Notification icons** puts in the apps with something new, up to four. The phone draws an always-on display again about once a minute, so seconds and animations are of no use there. Keep most of it black: only lit pixels take power.
+
+In the editor a few sample notifications are waiting, so their icons can be placed. **Try it out** has the switches under *The theme's own settings*. A lock screen being tried out shows this layout when you turn its screen off.
 
 Next: [Text, dates and times →](text-and-dates.md)

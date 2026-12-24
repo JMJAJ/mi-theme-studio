@@ -1,33 +1,24 @@
 //! Android icon packs (`.apk`) as a source of theme icons.
 //!
 //! An icon pack maps app activities to drawables in `appfilter.xml`. The pack is
-//! read straight from the APK: nothing is installed or run, and nothing is
-//! extracted to disk. Drawables are found through the resource table, because
-//! release builds shorten file names (`res/a4.png`).
+//! read straight from the APK (see [`crate::resources::apk`]).
 //!
 //! Theme icons are named the way MIUI's `IconCustomizer` looks them up:
 //! `<activity class>.png` when the class starts with the package name,
 //! `<package>#<activity class>.png` when it does not, then `<package>.png`.
 
-mod binary;
 mod draw;
 
 use crate::error::{AppError, AppResult};
-use binary::{Element, Table, Value, ANY_DENSITY};
-pub use draw::{Background, Painter, Shape, Style, SIZE};
+use crate::resources::apk::{read_file, Apk, Source};
+use crate::resources::binary::{self, Element, Value};
+pub use draw::{plain_piece, scale_to, svg_png, vector_svg, Background, Painter, Shape, Style, SIZE};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::File;
-use std::io::{BufReader, Read, Seek};
 use std::path::Path;
-use std::sync::Mutex;
 
-const MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_ENTRIES: usize = 200_000;
 const MAX_MAPPINGS: usize = 200_000;
-
-trait Source: Read + Seek + Send {}
-impl<T: Read + Seek + Send> Source for T {}
+const MAX_BACKS: usize = 12;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Mapping {
@@ -36,15 +27,65 @@ struct Mapping {
     drawable: String,
 }
 
+/// What a launcher puts around the icons of apps the pack does not cover, as
+/// drawable names: `<iconback>`, `<iconmask>`, `<iconupon>` and `<scale>`.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Look {
+    /// One of these is taken for each app.
+    backs: Vec<String>,
+    mask: Option<String>,
+    upon: Option<String>,
+    scale: Option<f32>,
+}
+
+impl Look {
+    fn is_empty(&self) -> bool {
+        *self == Look::default()
+    }
+
+    /// Reads one element: its name and its attributes.
+    fn take(&mut self, name: &str, text: impl Fn(&str) -> Option<String>) {
+        let images = || {
+            std::iter::once("img".to_string())
+                .chain((1..=MAX_BACKS).map(|n| format!("img{n}")))
+                .filter_map(|n| text(&n))
+                .map(|d| d.trim().to_string())
+                .filter(|d| !d.is_empty())
+        };
+        match name {
+            "iconback" => self.backs.extend(images()),
+            "iconmask" => self.mask = images().next().or_else(|| self.mask.take()),
+            "iconupon" => self.upon = images().next().or_else(|| self.upon.take()),
+            "scale" => self.scale = text("factor").and_then(|f| f.trim().parse().ok()).filter(|f: &f32| (0.1..=2.0).contains(f)).or(self.scale),
+            _ => {}
+        }
+    }
+}
+
+/// The pack's look for uncovered apps as the pieces of a theme, PNG files.
+#[derive(Debug, Clone, Default)]
+pub struct Pieces {
+    /// `icon_pattern.png`, one of these.
+    pub patterns: Vec<Vec<u8>>,
+    /// `icon_mask.png`: what stays of an icon is solid. (In the pack it is the other way round.)
+    pub mask: Option<Vec<u8>>,
+    /// `icon_border.png`
+    pub border: Option<Vec<u8>>,
+    /// Size of the app's icon on the plate; 1 fills it.
+    pub scale: f32,
+}
+
+/// The icon an app brings along.
+pub struct Launcher {
+    pub png: Vec<u8>,
+    /// Drawn in layers to the edges, for the phone to cut to a shape.
+    pub layered: bool,
+}
+
 pub struct Pack {
-    archive: Mutex<zip::ZipArchive<Box<dyn Source>>>,
-    entries: HashSet<String>,
-    /// Drawable name → image file, for packs whose resource table has no entry.
-    by_name: HashMap<String, String>,
-    table: Table,
+    pub apk: Apk,
     mappings: Vec<Mapping>,
-    pub name: String,
-    pub package: String,
+    look: Look,
 }
 
 fn unreadable(what: &str) -> AppError {
@@ -53,173 +94,41 @@ fn unreadable(what: &str) -> AppError {
 
 impl Pack {
     pub fn open(path: &Path) -> AppResult<Self> {
-        let file = File::open(path).map_err(|e| AppError::io(format!("Could not read {}", path.display()), e))?;
-        Self::from_source(Box::new(BufReader::new(file)))
+        Self::from_source(read_file(path)?)
     }
 
     fn from_source(source: Box<dyn Source>) -> AppResult<Self> {
-        let archive = zip::ZipArchive::new(source).map_err(|_| unreadable("it is not an APK"))?;
-        if archive.len() > MAX_ENTRIES {
-            return Err(AppError::new("limit", "The icon pack has too many files."));
-        }
-        let entries: HashSet<String> = archive.file_names().filter_map(|n| n.ok()).map(|n| n.into_owned()).collect();
-        let by_name = entries
-            .iter()
-            .filter(|e| e.starts_with("res/drawable") || e.starts_with("res/mipmap") || e.starts_with("assets/"))
-            .filter_map(|e| {
-                let (stem, ext) = e.rsplit('/').next()?.split_once('.')?;
-                matches!(ext, "png" | "webp" | "jpg").then(|| (stem.to_string(), e.clone()))
-            })
-            .collect();
-        let mut pack = Self {
-            archive: Mutex::new(archive),
-            entries,
-            by_name,
-            table: Table::default(),
-            mappings: Vec::new(),
-            name: String::new(),
-            package: String::new(),
-        };
-        if let Some(data) = pack.read("resources.arsc") {
-            pack.table = Table::parse(&data).ok_or_else(|| unreadable("its resource table is damaged"))?;
-        }
-        pack.mappings = pack.appfilter().ok_or_else(|| unreadable("it has no appfilter.xml, the list of apps an icon pack covers"))?;
+        let mut pack = Self { apk: Apk::from_source(source)?, mappings: Vec::new(), look: Look::default() };
+        (pack.mappings, pack.look) = pack.appfilter().ok_or_else(|| unreadable("it has no appfilter.xml, the list of apps an icon pack covers"))?;
         if pack.mappings.is_empty() {
             return Err(unreadable("its appfilter.xml lists no apps"));
         }
-        if let Some(manifest) = pack.read("AndroidManifest.xml").and_then(|d| binary::parse_xml(&d)) {
-            pack.package = manifest.text("package").unwrap_or_default().to_string();
-            let app = manifest.children.iter().find(|c| c.name == "application");
-            pack.name = app.and_then(|a| pack.string(a.get("label"))).unwrap_or_default();
-        }
-        if pack.name.trim().is_empty() {
-            pack.name = if pack.package.is_empty() { "Icon pack".into() } else { pack.package.clone() };
+        if pack.apk.name.trim().is_empty() {
+            pack.apk.name = if pack.apk.package.is_empty() { "Icon pack".into() } else { pack.apk.package.clone() };
         }
         Ok(pack)
     }
 
-    fn read(&self, path: &str) -> Option<Vec<u8>> {
-        if !self.entries.contains(path) {
-            return None;
-        }
-        let mut archive = crate::state::lock(&self.archive);
-        let entry = archive.by_name(path).ok()?;
-        let mut data = Vec::new();
-        entry.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut data).ok()?;
-        (data.len() as u64 <= MAX_ENTRY_BYTES).then_some(data)
-    }
-
-    fn appfilter(&self) -> Option<Vec<Mapping>> {
+    fn appfilter(&self) -> Option<(Vec<Mapping>, Look)> {
         // The compiled copy and the plain one normally say the same; take the fuller.
-        let compiled = self
+        let apk = &self.apk;
+        let compiled = apk
             .table
             .id("xml", "appfilter")
-            .and_then(|id| self.xml(&Value::Reference(id)))
-            .map(|root| compiled_mappings(&root));
-        let raw = self.table.id("raw", "appfilter").and_then(|id| match self.table.simple(id)? {
-            Value::Text(path) => self.read(path),
+            .and_then(|id| apk.xml(&Value::Reference(id)))
+            .map(|root| compiled_filter(&root));
+        let raw = apk.table.id("raw", "appfilter").and_then(|id| match apk.simple(id)? {
+            Value::Text(path) => apk.read(path),
             _ => None,
         });
-        let plain = self.read("assets/appfilter.xml").or(raw).map(|d| match binary::parse_xml(&d) {
-            Some(root) => compiled_mappings(&root),
-            None => plain_mappings(&String::from_utf8_lossy(&d)),
+        let plain = apk.read("assets/appfilter.xml").or(raw).map(|d| match binary::parse_xml(&d) {
+            Some(root) => compiled_filter(&root),
+            None => plain_filter(&String::from_utf8_lossy(&d)),
         });
-        [plain, compiled].into_iter().flatten().reduce(|a, b| if b.len() > a.len() { b } else { a })
-    }
-
-    /// An XML resource by reference or path.
-    fn xml(&self, value: &Value) -> Option<Element> {
-        let path = match value {
-            Value::Text(path) => path.clone(),
-            Value::Reference(id) => match self.table.simple(*id)? {
-                Value::Text(path) => path.clone(),
-                _ => return None,
-            },
-            _ => return None,
-        };
-        binary::parse_xml(&self.read(&path)?)
-    }
-
-    fn string(&self, value: Option<&Value>) -> Option<String> {
-        match value? {
-            Value::Text(s) => Some(s.clone()),
-            Value::Reference(id) => match self.table.simple(*id)? {
-                Value::Text(s) => Some(s.clone()),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    fn number(&self, value: Option<&Value>) -> Option<f32> {
-        let value = match value? {
-            Value::Reference(id) => self.table.simple(*id)?,
-            v => v,
-        };
-        match value {
-            Value::Number(n) | Value::Dimension(n) | Value::Fraction(n) => Some(*n),
-            Value::Int(i) => Some(*i as i32 as f32),
-            _ => None,
-        }
-    }
-
-    /// `0xAARRGGBB` of a colour, a colour resource or a colour state list.
-    fn color(&self, value: Option<&Value>) -> Option<u32> {
-        let value = match value? {
-            Value::Reference(id) => match draw::framework_color(*id) {
-                Some(c) => return Some(c),
-                None => self.table.simple(*id)?,
-            },
-            v => v,
-        };
-        match value {
-            Value::Color(c) => Some(*c),
-            Value::Text(path) if path.ends_with(".xml") => {
-                let list = self.xml(value).filter(|e| e.name == "selector")?;
-                // The last item is the one without a state.
-                match list.children.last()?.get("color")? {
-                    Value::Color(c) => Some(*c),
-                    Value::Reference(id) => match self.table.simple(*id)? {
-                        Value::Color(c) => Some(*c),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// Variants of a drawable, best first: scalable, then the largest bitmap.
-    fn variants(&self, id: u32) -> Vec<Value> {
-        let mut all: Vec<_> = self.table.variants(id).iter().collect();
-        all.sort_by_key(|(c, _)| {
-            let density = if c.density == ANY_DENSITY { 0 } else { u16::MAX - c.density.min(0xfff0) };
-            (c.special, c.night, density, u16::MAX - c.sdk)
-        });
-        all.into_iter().map(|(_, v)| v.clone()).collect()
-    }
-
-    fn candidates(&self, drawable: &str) -> Vec<Value> {
-        let mut out: Vec<Value> = ["drawable", "mipmap"]
-            .iter()
-            .filter_map(|kind| self.table.id(kind, drawable))
-            .flat_map(|id| self.variants(id))
-            .collect();
-        out.extend(self.by_name.get(drawable).map(|p| Value::Text(p.clone())));
-        out
-    }
-
-    /// A PNG that can be stored exactly as it is: square and not oversized.
-    fn usable_png(&self, value: &Value) -> Option<Vec<u8>> {
-        let Value::Text(path) = value else { return None };
-        if !path.ends_with(".png") {
-            return None;
-        }
-        let data = self.read(path)?;
-        let probe = crate::package::blob::probe_bytes(&data);
-        let side = probe.width?;
-        (probe.format == Some("PNG") && probe.height == Some(side) && (SIZE / 2..=SIZE * 4 / 3).contains(&side)).then_some(data)
+        [plain, compiled].into_iter().flatten().reduce(|a, b| {
+            let (fuller, other) = if b.0.len() > a.0.len() { (b, a) } else { (a, b) };
+            (fuller.0, if fuller.1.is_empty() { other.1 } else { fuller.1 })
+        })
     }
 
     /// Packages of the apps this pack has icons for.
@@ -262,6 +171,20 @@ impl Pack {
         plan
     }
 
+    /// What the pack puts around icons it does not have, or `None` when it leaves them alone.
+    pub fn pieces(&self) -> Option<Pieces> {
+        let painter = Painter::plain();
+        let draw = |name: &String| painter.icon(&self.apk, name);
+        let pieces = Pieces {
+            patterns: self.look.backs.iter().filter_map(draw).collect(),
+            mask: self.look.mask.as_ref().and_then(draw).and_then(|png| draw::turn_mask(&png)),
+            border: self.look.upon.as_ref().and_then(draw),
+            scale: self.look.scale.unwrap_or(1.0),
+        };
+        let any = !pieces.patterns.is_empty() || pieces.mask.is_some() || pieces.border.is_some();
+        any.then_some(pieces)
+    }
+
     /// Draws these icons on all processor cores. Drawables shared by several apps are
     /// drawn once. The second list names the icons that could not be drawn.
     pub fn draw(&self, plan: &BTreeMap<String, String>, painter: &Painter) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
@@ -274,7 +197,7 @@ impl Pack {
                     scope.spawn(|| {
                         let mut done = Vec::new();
                         while let Some(name) = drawables.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                            if let Some(png) = painter.icon(self, name) {
+                            if let Some(png) = painter.icon(&self.apk, name) {
                                 done.push((*name, png));
                             }
                         }
@@ -296,6 +219,20 @@ impl Pack {
     }
 }
 
+/// The icon of an app itself.
+pub fn launcher_icon(app: &Apk) -> Option<Launcher> {
+    let value = app.launcher.as_ref()?;
+    let variants = match value {
+        Value::Reference(id) => app.variants(*id),
+        v => vec![v.clone()],
+    };
+    let painter = Painter::plain();
+    variants.iter().find_map(|v| {
+        let layered = app.xml(v).is_some_and(|e| e.name == "adaptive-icon");
+        Some(Launcher { png: painter.launcher(app, v)?, layered })
+    })
+}
+
 /// `ComponentInfo{com.app/com.app.Main}` → package and full activity class.
 fn mapping(component: &str, drawable: &str) -> Option<Mapping> {
     let inner = component.trim().strip_prefix("ComponentInfo{")?.strip_suffix('}')?;
@@ -311,28 +248,44 @@ fn mapping(component: &str, drawable: &str) -> Option<Mapping> {
     Some(Mapping { package: package.to_string(), activity, drawable: drawable.trim().to_string() })
 }
 
-fn compiled_mappings(root: &Element) -> Vec<Mapping> {
+fn compiled_filter(root: &Element) -> (Vec<Mapping>, Look) {
     let mut out = Vec::new();
+    let mut look = Look::default();
     root.walk(&mut |e| {
-        if e.name == "item" && out.len() < MAX_MAPPINGS {
+        if e.name != "item" {
+            look.take(&e.name, |n| match e.get(n)? {
+                Value::Text(s) => Some(s.clone()),
+                Value::Number(f) => Some(f.to_string()),
+                _ => None,
+            });
+        } else if out.len() < MAX_MAPPINGS {
             out.extend(e.text("component").zip(e.text("drawable")).and_then(|(c, d)| mapping(c, d)));
         }
     });
-    out
+    (out, look)
 }
 
 /// Hand-written appfilter files are often not well-formed XML, so the items are
 /// picked out one by one and a broken one costs only itself.
-fn plain_mappings(text: &str) -> Vec<Mapping> {
+fn plain_filter(text: &str) -> (Vec<Mapping>, Look) {
     let comments = Regex::new(r"(?s)<!--.*?-->").expect("valid pattern");
     let item = Regex::new(r"<item\s[^>]*>").expect("valid pattern");
     let component = Regex::new(r#"\scomponent\s*=\s*["']([^"']*)["']"#).expect("valid pattern");
     let drawable = Regex::new(r#"\sdrawable\s*=\s*["']([^"']*)["']"#).expect("valid pattern");
+    let piece = Regex::new(r"<(iconback|iconmask|iconupon|scale)(\s[^>]*)>").expect("valid pattern");
+    let attribute = Regex::new(r#"\s(\w+)\s*=\s*["']([^"']*)["']"#).expect("valid pattern");
     let text = comments.replace_all(text, "");
-    item.find_iter(&text)
+    let mut look = Look::default();
+    for m in piece.captures_iter(&text) {
+        let attributes: HashMap<&str, &str> = attribute.captures_iter(m.get(2).map_or("", |a| a.as_str())).map(|a| (a.get(1).map_or("", |n| n.as_str()), a.get(2).map_or("", |v| v.as_str()))).collect();
+        look.take(&m[1], |n| attributes.get(n).map(|v| v.to_string()));
+    }
+    let mappings = item
+        .find_iter(&text)
         .filter_map(|m| mapping(&component.captures(m.as_str())?[1], &drawable.captures(m.as_str())?[1]))
         .take(MAX_MAPPINGS)
-        .collect()
+        .collect();
+    (mappings, look)
 }
 
 #[cfg(test)]

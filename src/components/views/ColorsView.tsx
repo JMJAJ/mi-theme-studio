@@ -29,6 +29,7 @@ import {
   type Mode,
   type PaletteColor,
 } from '../../lib/colorTokens';
+import { AREA, areaOf } from '../../lib/stockModel';
 import { SLOT_IDS, SLOTS, SURFACES, type SlotId } from '../../lib/surfacePreview';
 import * as A from '../../state/actions';
 import { changeColor, isLinked, toggleLink, useColors, useThemeColors, type ColorFilter } from '../../state/colors';
@@ -36,25 +37,6 @@ import { getState, setState, updateLayout, useStore } from '../../state/store';
 import { SchemeSection } from './SchemeSection';
 import { useSurfaceModel, type SurfaceModel } from './surfaceModel';
 
-const AREA: Record<string, string> = {
-  'framework-res': 'System (all apps)',
-  'framework-miui-res': 'System (MIUI controls)',
-  'com.android.systemui': 'Status bar & notifications',
-  'miui.systemui.plugin': 'Control center & volume',
-  'com.miui.notification': 'Notification settings',
-  'com.miui.home': 'Home screen & recents',
-  'com.android.settings': 'Settings',
-  'com.android.contacts': 'Contacts & phone',
-  'com.android.mms': 'Messages',
-  'com.miui.securitycenter': 'Security',
-  'com.miui.notes': 'Notes',
-  'com.android.thememanager': 'Themes',
-  'com.miui.weather2': 'Weather',
-  'com.android.calendar': 'Calendar',
-  'com.android.deskclock': 'Clock',
-  'com.miui.gallery': 'Gallery',
-};
-const areaOf = (part: string) => AREA[part] ?? part;
 const surfaceLabel = (id: SlotId) => SURFACES.find((s) => s.id === SLOTS[id].surface)!.label;
 const MODE_LABEL: Record<Mode, string> = { light: 'Light', night: 'Dark' };
 
@@ -174,6 +156,29 @@ function ListHead() {
         <Moon /> Dark mode
       </span>
     </div>
+  );
+}
+
+/** Colours are written when the user says so, not while they are being dragged. */
+export function SaveColors() {
+  const changed = countEdits(useStore((s) => s.colorEdits));
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    await A.saveColorEdits();
+    setSaving(false);
+  };
+  return (
+    <>
+      {changed > 0 && (
+        <button className="btn btn-sm" onClick={() => setState({ colorEdits: {} })}>
+          <RotateCcw /> Discard
+        </button>
+      )}
+      <button className="btn btn-sm btn-primary" disabled={!changed || saving} onClick={() => void save()} title="Write the changed colours into the theme, as one undo step">
+        {saving ? <Loader2 className="spin" /> : <Save />} Save {changed ? plural(changed, 'change') : 'changes'}
+      </button>
+    </>
   );
 }
 
@@ -363,7 +368,6 @@ export function ColorsView() {
   const [query, setQuery] = useState('');
   const [openParts, setOpenParts] = useState<ReadonlySet<string>>(new Set());
   const [full, setFull] = useState<ReadonlySet<string>>(new Set());
-  const [saving, setSaving] = useState(false);
 
   // Rows behind a text that is hard to read: the text's own colour, or the colour it stands on.
   const hard = useMemo(() => {
@@ -381,7 +385,6 @@ export function ColorsView() {
   const lacks = useMemo(() => new Set(missing.map((r) => r.id)), [missing]);
   // A `…_dark` name holds the dark value of its `…_light` one, so it has no line of its own.
   const lines = useMemo(() => rows.filter((r) => !r.of), [rows]);
-  const changed = countEdits(edits);
 
   /** What each colour paints, in words, from either mode. */
   const paints = useMemo(() => {
@@ -479,11 +482,6 @@ export function ColorsView() {
       />
     ));
 
-  const save = async () => {
-    setSaving(true);
-    await A.saveColorEdits();
-    setSaving(false);
-  };
   const addDark = () => {
     setState((s) => {
       let next = s.colorEdits;
@@ -515,14 +513,7 @@ export function ColorsView() {
           {chip('changed', 'Changed', lines.filter((r) => isChanged(r, edits)).length)}
         </div>
         <span className="grow" />
-        {changed > 0 && (
-          <button className="btn btn-sm" onClick={() => setState({ colorEdits: {} })}>
-            <RotateCcw /> Discard
-          </button>
-        )}
-        <button className="btn btn-sm btn-primary" disabled={!changed || saving} onClick={() => void save()} title="Write the changed colours into the theme, as one undo step">
-          {saving ? <Loader2 className="spin" /> : <Save />} Save {changed ? plural(changed, 'change') : 'changes'}
-        </button>
+        <SaveColors />
       </div>
       <PickedCard rows={rows} edits={edits} model={model} />
       <div className="view">

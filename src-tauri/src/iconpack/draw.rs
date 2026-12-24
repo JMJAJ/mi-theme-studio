@@ -1,8 +1,8 @@
-//! Turns icon pack drawables into square RGBA icons: bitmaps, vectors and
-//! adaptive icons, optionally recoloured and put on a background.
+//! Turns the drawables of icon packs and other apps into square RGBA icons:
+//! bitmaps, vectors and adaptive icons, optionally recoloured and put on a background.
 
-use super::binary::{Element, Value};
-use super::Pack;
+use crate::resources::apk::{framework_color, Apk};
+use crate::resources::binary::{Element, Mode, Value};
 use image::{imageops, Rgba, RgbaImage};
 use resvg::{tiny_skia, usvg};
 use serde::Deserialize;
@@ -16,6 +16,8 @@ const ADAPTIVE_SCALE: f32 = 108.0 / 72.0;
 /// Drawables can refer to and nest each other; a real one is never this deep.
 const MAX_DEPTH: u8 = 16;
 const MAX_SOURCE_SIDE: u32 = 4096;
+/// `@android:id/mask`
+const RIPPLE_MASK: u32 = 0x0102_002e;
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,16 +112,27 @@ impl Painter {
         Some(Self { tint, background, adaptive_mask: shape_mask(Shape::Squircle, SIZE) })
     }
 
+    /// Draws everything as it is.
+    pub fn plain() -> Self {
+        Self { tint: None, background: None, adaptive_mask: shape_mask(Shape::Squircle, SIZE) }
+    }
+
+    /// An app's own icon, a layered one uncut: the phone cuts it to the theme's shape.
+    pub fn launcher(&self, app: &Apk, value: &Value) -> Option<Vec<u8>> {
+        let whole = Self { tint: None, background: None, adaptive_mask: vec![255; (SIZE * SIZE) as usize] };
+        whole.finish(whole.value(app, value, SIZE, 0)?)
+    }
+
     /// The finished PNG for a drawable, or `None` if this app cannot draw it.
-    pub fn icon(&self, pack: &Pack, drawable: &str) -> Option<Vec<u8>> {
-        pack.candidates(drawable).into_iter().find_map(|value| {
+    pub fn icon(&self, app: &Apk, drawable: &str) -> Option<Vec<u8>> {
+        app.candidates(drawable).into_iter().find_map(|value| {
             let restyled = self.tint.is_some() || self.background.is_some();
             if !restyled {
-                if let Some(png) = pack.usable_png(&value) {
+                if let Some(png) = usable_png(app, &value) {
                     return Some(png);
                 }
             }
-            self.finish(self.value(pack, &value, SIZE, 0)?)
+            self.finish(self.value(app, &value, SIZE, 0)?)
         })
     }
 
@@ -140,12 +153,15 @@ impl Painter {
             imageops::overlay(&mut out, &small, at, at);
             icon = out;
         }
-        let mut png = Cursor::new(Vec::new());
-        icon.write_to(&mut png, image::ImageFormat::Png).ok()?;
-        Some(png.into_inner())
+        encode(&icon)
     }
 
-    fn value(&self, pack: &Pack, value: &Value, size: u32, depth: u8) -> Option<RgbaImage> {
+    /// Any drawable as a square picture, for looking at it.
+    pub fn picture(&self, app: &Apk, value: &Value) -> Option<Vec<u8>> {
+        encode(&self.value(app, value, SIZE, 0)?)
+    }
+
+    fn value(&self, app: &Apk, value: &Value, size: u32, depth: u8) -> Option<RgbaImage> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -153,12 +169,12 @@ impl Painter {
             Value::Color(c) => Some(RgbaImage::from_pixel(size, size, rgba(*c))),
             Value::Reference(id) => match framework_color(*id) {
                 Some(c) => Some(RgbaImage::from_pixel(size, size, rgba(c))),
-                None => pack.variants(*id).iter().find_map(|v| self.value(pack, v, size, depth + 1)),
+                None => app.variants(*id).iter().find_map(|v| self.value(app, v, size, depth + 1)),
             },
             Value::Text(path) => {
-                let data = pack.read(path)?;
-                match super::binary::parse_xml(&data) {
-                    Some(root) => self.element(pack, &root, size, depth + 1),
+                let data = app.read(path)?;
+                match app.parse(&data) {
+                    Some(root) => self.element(app, &root, size, depth + 1),
                     None => bitmap(&data, size),
                 }
             }
@@ -166,30 +182,37 @@ impl Painter {
         }
     }
 
-    fn element(&self, pack: &Pack, node: &Element, size: u32, depth: u8) -> Option<RgbaImage> {
+    fn element(&self, app: &Apk, node: &Element, size: u32, depth: u8) -> Option<RgbaImage> {
         if depth > MAX_DEPTH {
             return None;
         }
         match node.name.as_str() {
-            "vector" => vector(pack, node, size),
-            "bitmap" => self.value(pack, node.get("src")?, size, depth + 1),
-            "adaptive-icon" => self.adaptive(pack, node, size, depth + 1),
+            "vector" => vector(app, node, size),
+            "bitmap" => self.value(app, node.get("src")?, size, depth + 1),
+            "adaptive-icon" => self.adaptive(app, node, size, depth + 1),
             "layer-list" => {
                 let mut out = RgbaImage::new(size, size);
                 for item in node.children.iter().filter(|c| c.name == "item") {
-                    imageops::overlay(&mut out, &self.layer(pack, item, size, depth + 1)?, 0, 0);
+                    imageops::overlay(&mut out, &self.layer(app, item, size, depth + 1)?, 0, 0);
                 }
                 Some(out)
             }
-            "color" => Some(RgbaImage::from_pixel(size, size, rgba(pack.color(node.get("color"))?))),
-            "shape" => shape(pack, node, size),
-            "inset" => self.layer(pack, node, size, depth + 1),
+            "color" => Some(RgbaImage::from_pixel(size, size, rgba(app.color(node.get("color"))?))),
+            "shape" => shape(app, node, size),
+            "inset" | "rotate" | "scale" | "clip" => self.layer(app, node, size, depth + 1),
+            "nine-patch" => self.value(app, node.get("src")?, size, depth + 1),
+            "animated-vector" => self.value(app, node.get("drawable")?, size, depth + 1),
+            // The last state is the one without conditions; an animation starts with its first picture.
+            "selector" | "animated-selector" => self.layer(app, node.children.iter().rfind(|c| c.name == "item")?, size, depth + 1),
+            "level-list" | "animation-list" | "transition" => self.layer(app, node.children.iter().find(|c| c.name == "item")?, size, depth + 1),
+            // What the touch effect lies on; its mask is never seen.
+            "ripple" => self.layer(app, node.children.iter().find(|c| !matches!(c.get("id"), Some(Value::Reference(RIPPLE_MASK))))?, size, depth + 1),
             _ => None,
         }
     }
 
     /// A layer this app cannot draw fails the icon: a bare background is not the icon.
-    fn adaptive(&self, pack: &Pack, node: &Element, size: u32, depth: u8) -> Option<RgbaImage> {
+    fn adaptive(&self, app: &Apk, node: &Element, size: u32, depth: u8) -> Option<RgbaImage> {
         let canvas = (size as f32 * ADAPTIVE_SCALE) as u32;
         let find = |name: &str| node.children.iter().find(|c| c.name == name);
         let edge = (canvas - size) / 2;
@@ -197,12 +220,12 @@ impl Painter {
         // One colour for everything needs the bare symbol, or the tile becomes a blob.
         if self.tint.is_some() {
             if let Some(symbol) = find("monochrome").or_else(|| find("foreground")) {
-                return Some(middle(&self.layer(pack, symbol, canvas, depth)?));
+                return Some(middle(&self.layer(app, symbol, canvas, depth)?));
             }
         }
         let mut out = RgbaImage::new(canvas, canvas);
         for layer in [find("background"), find("foreground")].into_iter().flatten() {
-            imageops::overlay(&mut out, &self.layer(pack, layer, canvas, depth)?, 0, 0);
+            imageops::overlay(&mut out, &self.layer(app, layer, canvas, depth)?, 0, 0);
         }
         let mut out = middle(&out);
         if size == SIZE {
@@ -212,11 +235,11 @@ impl Painter {
     }
 
     /// A drawable wrapper: `android:drawable` or a nested element, with an optional inset.
-    fn layer(&self, pack: &Pack, node: &Element, size: u32, depth: u8) -> Option<RgbaImage> {
+    fn layer(&self, app: &Apk, node: &Element, size: u32, depth: u8) -> Option<RgbaImage> {
         let side = |name: &str| {
             let share = match node.get(name).or_else(|| node.get("inset")) {
                 Some(Value::Fraction(f)) => *f,
-                Some(Value::Dimension(d)) => d / 108.0,
+                Some(Value::Dimension(d, _)) => d / 108.0,
                 _ => 0.0,
             };
             (share.clamp(0.0, 0.45) * size as f32) as u32
@@ -224,8 +247,8 @@ impl Painter {
         let (left, top, right, bottom) = (side("insetLeft"), side("insetTop"), side("insetRight"), side("insetBottom"));
         let inner = (size - left - right).min(size - top - bottom);
         let image = match node.get("drawable") {
-            Some(v) => self.value(pack, v, inner, depth + 1)?,
-            None => self.element(pack, node.children.first()?, inner, depth + 1)?,
+            Some(v) => self.value(app, v, inner, depth + 1)?,
+            None => self.element(app, node.children.first()?, inner, depth + 1)?,
         };
         if inner == size {
             return Some(image);
@@ -238,33 +261,67 @@ impl Painter {
     }
 }
 
+/// A PNG that can be stored exactly as it is: square and not oversized.
+fn usable_png(app: &Apk, value: &Value) -> Option<Vec<u8>> {
+    let Value::Text(path) = value else { return None };
+    if !path.ends_with(".png") {
+        return None;
+    }
+    let data = app.read(path)?;
+    let probe = crate::package::blob::probe_bytes(&data);
+    let side = probe.width?;
+    (probe.format == Some("PNG") && probe.height == Some(side) && (SIZE / 2..=SIZE * 4 / 3).contains(&side)).then_some(data)
+}
+
+fn encode(image: &RgbaImage) -> Option<Vec<u8>> {
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
+/// A launcher takes away what is solid in a mask, a theme keeps it.
+pub(super) fn turn_mask(png: &[u8]) -> Option<Vec<u8>> {
+    let mut mask = bitmap(png, SIZE)?;
+    for p in mask.pixels_mut() {
+        *p = Rgba([0, 0, 0, 255 - p[3]]);
+    }
+    // One that takes away everything would leave empty plates.
+    mask.pixels().any(|p| p[3] > 0).then(|| encode(&mask)).flatten()
+}
+
+/// `icon_mask.png` that cuts nothing off, and an empty picture, for a pack
+/// without these pieces: otherwise the phone would take its own.
+pub fn plain_piece(solid: bool) -> Vec<u8> {
+    encode(&RgbaImage::from_pixel(SIZE, SIZE, Rgba([0, 0, 0, if solid { 255 } else { 0 }]))).unwrap_or_default()
+}
+
 fn rgba(c: u32) -> Rgba<u8> {
     let [a, r, g, b] = c.to_be_bytes();
     Rgba([r, g, b, a])
 }
 
-/// `@android:color/...` values that never change.
-pub(super) fn framework_color(id: u32) -> Option<u32> {
-    match id {
-        0x0106_000b => Some(0xffff_ffff),
-        0x0106_000c => Some(0xff00_0000),
-        0x0106_000d => Some(0),
-        _ => None,
-    }
-}
-
-/// Fits a bitmap into a `size` square, keeping its proportions.
-fn bitmap(data: &[u8], size: u32) -> Option<RgbaImage> {
+fn decode(data: &[u8]) -> Option<RgbaImage> {
     let mut reader = image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SOURCE_SIDE);
     limits.max_image_height = Some(MAX_SOURCE_SIDE);
     reader.limits(limits);
     let source = reader.decode().ok()?.into_rgba8();
+    (source.width() > 0 && source.height() > 0).then_some(source)
+}
+
+/// A bitmap as PNG, `scale` times as large.
+pub fn scale_to(data: &[u8], scale: f32) -> Option<Vec<u8>> {
+    let source = decode(data)?;
+    let side = |n: u32| ((n as f32 * scale).round() as u32).clamp(1, MAX_SOURCE_SIDE);
+    let (w, h) = (side(source.width()), side(source.height()));
+    encode(&if (w, h) == source.dimensions() { source } else { imageops::resize(&source, w, h, imageops::FilterType::Lanczos3) })
+}
+
+/// Fits a bitmap into a `size` square, keeping its proportions.
+fn bitmap(data: &[u8], size: u32) -> Option<RgbaImage> {
+    let source = decode(data)?;
     let (w, h) = source.dimensions();
-    if w == 0 || h == 0 {
-        return None;
-    }
     if (w, h) == (size, size) {
         return Some(source);
     }
@@ -277,18 +334,18 @@ fn bitmap(data: &[u8], size: u32) -> Option<RgbaImage> {
 }
 
 /// A `<shape>` rectangle or oval with a plain or gradient fill.
-fn shape(pack: &Pack, node: &Element, size: u32) -> Option<RgbaImage> {
+fn shape(app: &Apk, node: &Element, size: u32) -> Option<RgbaImage> {
     let find = |name: &str| node.children.iter().find(|c| c.name == name);
     let mut defs = String::new();
     let fill = if let Some(g) = find("gradient") {
         let named = [("startColor", 0.0), ("centerColor", 0.5), ("endColor", 1.0)];
-        let stops: String = named.iter().filter_map(|(n, o)| Some(stop(*o, pack.color(g.get(n))?))).collect();
+        let stops: String = named.iter().filter_map(|(n, o)| Some(stop(*o, app.color(g.get(n))?))).collect();
         // Android counts the angle anticlockwise from left-to-right.
-        let angle = pack.number(g.get("angle")).unwrap_or(0.0);
+        let angle = app.number(g.get("angle")).unwrap_or(0.0);
         let _ = write!(defs, r#"<linearGradient id="g" gradientTransform="rotate({} 0.5 0.5)">{stops}</linearGradient>"#, -angle);
         r#"fill="url(#g)""#.to_string()
     } else {
-        let c = pack.color(find("solid")?.get("color"))?;
+        let c = app.color(find("solid")?.get("color"))?;
         format!(r##"fill="#{:06x}" fill-opacity="{}""##, c & 0x00ff_ffff, (c >> 24) as f32 / 255.0)
     };
     let form = match node.get("shape") {
@@ -303,8 +360,17 @@ fn stop(offset: f32, c: u32) -> String {
     format!(r##"<stop offset="{offset}" stop-color="#{:06x}" stop-opacity="{}"/>"##, c & 0x00ff_ffff, (c >> 24) as f32 / 255.0)
 }
 
-fn vector(pack: &Pack, node: &Element, size: u32) -> Option<RgbaImage> {
-    rasterize(&svg(pack, node)?, size)
+fn vector(app: &Apk, node: &Element, size: u32) -> Option<RgbaImage> {
+    rasterize(&vector_svg(app, node)?, size)
+}
+
+/// An SVG as PNG, `scale` pixels for each of its units.
+pub fn svg_png(svg: &str, scale: f32) -> Option<Vec<u8>> {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+    let side = |n: f32| ((n * scale).round() as u32).clamp(1, MAX_SOURCE_SIDE);
+    let mut pixmap = tiny_skia::Pixmap::new(side(tree.size().width()), side(tree.size().height()))?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    pixmap.encode_png().ok()
 }
 
 fn rasterize(svg: &str, size: u32) -> Option<RgbaImage> {
@@ -323,14 +389,14 @@ fn rasterize(svg: &str, size: u32) -> Option<RgbaImage> {
 }
 
 /// The SVG equivalent of a `<vector>` drawable.
-fn svg(pack: &Pack, node: &Element) -> Option<String> {
-    let number = |name: &str| pack.number(node.get(name)).filter(|n| *n > 0.0);
+pub fn vector_svg(app: &Apk, node: &Element) -> Option<String> {
+    let number = |name: &str| app.number(node.get(name)).filter(|n| *n > 0.0);
     let (vw, vh) = (number("viewportWidth")?, number("viewportHeight")?);
     let (w, h) = (number("width").unwrap_or(vw), number("height").unwrap_or(vh));
-    let mut writer = SvgWriter { pack, defs: String::new(), ids: 0, tint: pack.color(node.get("tint")) };
+    let mut writer = SvgWriter { app, defs: String::new(), ids: 0, tint: app.color(node.get("tint")) };
     let mut body = String::new();
     writer.children(node, &mut body);
-    let alpha = pack.number(node.get("alpha")).unwrap_or(1.0);
+    let alpha = app.number(node.get("alpha")).unwrap_or(1.0);
     Some(format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {vw} {vh}" preserveAspectRatio="none"><defs>{}</defs><g opacity="{alpha}">{body}</g></svg>"#,
         writer.defs
@@ -338,7 +404,7 @@ fn svg(pack: &Pack, node: &Element) -> Option<String> {
 }
 
 struct SvgWriter<'a> {
-    pack: &'a Pack,
+    app: &'a Apk,
     defs: String,
     ids: u32,
     tint: Option<u32>,
@@ -355,7 +421,7 @@ impl SvgWriter<'_> {
     }
 
     fn number(&self, node: &Element, name: &str, default: f32) -> f32 {
-        self.pack.number(node.get(name)).filter(|n| n.is_finite()).unwrap_or(default)
+        self.app.number(node.get(name)).filter(|n| n.is_finite()).unwrap_or(default)
     }
 
     fn children(&mut self, node: &Element, out: &mut String) {
@@ -381,7 +447,7 @@ impl SvgWriter<'_> {
                 }
                 // Clips everything that follows it in the same group.
                 "clip-path" => {
-                    if let Some(d) = self.pack.string(child.get("pathData")) {
+                    if let Some(d) = self.app.string(child.get("pathData")) {
                         let id = self.id();
                         let _ = write!(self.defs, r#"<clipPath id="c{id}"><path d="{}"/></clipPath>"#, escape(&d));
                         let _ = write!(out, r#"<g clip-path="url(#c{id})">"#);
@@ -396,7 +462,7 @@ impl SvgWriter<'_> {
     }
 
     fn path(&mut self, node: &Element, out: &mut String) {
-        let Some(d) = self.pack.string(node.get("pathData")) else { return };
+        let Some(d) = self.app.string(node.get("pathData")) else { return };
         let fill = self.paint(node, "fillColor");
         let stroke = self.paint(node, "strokeColor");
         let _ = write!(out, r#"<path d="{}""#, escape(&d));
@@ -425,11 +491,15 @@ impl SvgWriter<'_> {
     /// (SVG paint, opacity)
     fn paint(&mut self, node: &Element, name: &str) -> Option<(String, f32)> {
         let value = node.get(name)?;
-        if let Some(c) = self.pack.color(Some(value)) {
+        // A colour of the app's own style: the shape is what can be shown.
+        if *value == Value::Attribute && self.app.mode != Mode::Plain {
+            return Some(("#808080".into(), 1.0));
+        }
+        if let Some(c) = self.app.color(Some(value)) {
             let c = self.tint.map_or(c, |t| (c & 0xff00_0000) | (t & 0x00ff_ffff));
             return Some((format!("#{:06x}", c & 0x00ff_ffff), (c >> 24) as f32 / 255.0));
         }
-        let gradient = self.pack.xml(value)?;
+        let gradient = self.app.xml(value)?;
         if gradient.name != "gradient" {
             return None;
         }
@@ -448,11 +518,11 @@ impl SvgWriter<'_> {
             .children
             .iter()
             .filter(|c| c.name == "item")
-            .filter_map(|c| Some((self.number(c, "offset", 0.0), self.pack.color(c.get("color"))?)))
+            .filter_map(|c| Some((self.number(c, "offset", 0.0), self.app.color(c.get("color"))?)))
             .collect();
         if stops.is_empty() {
             let named = [("startColor", 0.0), ("centerColor", 0.5), ("endColor", 1.0)];
-            stops = named.iter().filter_map(|(n, o)| Some((*o, self.pack.color(node.get(n))?))).collect();
+            stops = named.iter().filter_map(|(n, o)| Some((*o, self.app.color(node.get(n))?))).collect();
         }
         if stops.is_empty() {
             return None;

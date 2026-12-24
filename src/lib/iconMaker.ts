@@ -104,7 +104,9 @@ export function paletteOf(pixels: ArrayLike<number>, count = 6): string[] {
     bin.l += l * weight;
   }
   const picked: { h: number; color: string }[] = [];
-  for (const bin of hues.filter((b) => b.weight > 0).sort((a, b) => b.weight - a.weight)) {
+  // A few coloured specks do not make a black and white photo colourful.
+  const least = (pixels.length / 4) * 0.002;
+  for (const bin of hues.filter((b) => b.weight > least).sort((a, b) => b.weight - a.weight)) {
     const h = ((Math.atan2(bin.y, bin.x) * 180) / Math.PI + 360) % 360;
     const apart = picked.every((p) => Math.min(Math.abs(p.h - h), 360 - Math.abs(p.h - h)) > 16);
     if (!apart) continue;

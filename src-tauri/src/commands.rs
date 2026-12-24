@@ -51,14 +51,14 @@ where
     .map_err(|e| AppError::new("internal", format!("Background task failed: {e}")))?
 }
 
-fn with_main<T>(state: &AppState, f: impl FnOnce(&mut Project) -> AppResult<T>) -> AppResult<T> {
+pub(crate) fn with_main<T>(state: &AppState, f: impl FnOnce(&mut Project) -> AppResult<T>) -> AppResult<T> {
     let mut guard = lock(&state.main);
     let project = guard.as_mut().ok_or_else(AppError::no_project)?;
     f(project)
 }
 
 /// Remembers by content that these project files came from `source` (for the proof of copyright).
-fn remember_origin(state: &AppState, project: &Project, source: crate::provenance::Source, paths: &[String]) {
+pub(crate) fn remember_origin(state: &AppState, project: &Project, source: crate::provenance::Source, paths: &[String]) {
     let files: Vec<(&str, &[u8])> = paths
         .iter()
         .filter_map(|p| project.files.get(p).map(|b| (p.as_str(), b.data.as_slice())))
@@ -614,7 +614,7 @@ pub async fn files_write(
             return Err(AppError::invalid("Nothing to write."));
         }
         with_main(state, |project| {
-            let result = project.write_generated(items, &remove, &label)?;
+            let result = project.write_generated(items, &remove, &label, None)?;
             Ok(BulkResponse {
                 snapshot: snapshot(project, "main"),
                 result,
@@ -1404,7 +1404,7 @@ pub async fn reference_compose(app: AppHandle, request: CompositionRequest) -> A
 
 // ----- ADB --------------------------------------------------------------------
 
-fn adb_for(state: &AppState, app: &AppHandle) -> AppResult<Adb> {
+pub(crate) fn adb_for(state: &AppState, app: &AppHandle) -> AppResult<Adb> {
     let configured = lock(&state.settings).adb_path.clone();
     let (location, _) = adb::locate(configured.as_deref());
     let location = location.ok_or_else(|| {
@@ -1429,7 +1429,7 @@ fn adb_for(state: &AppState, app: &AppHandle) -> AppResult<Adb> {
     })
 }
 
-fn register_op(state: &AppState, op_id: &Option<String>) -> Option<Arc<AtomicBool>> {
+pub(crate) fn register_op(state: &AppState, op_id: &Option<String>) -> Option<Arc<AtomicBool>> {
     op_id.as_ref().map(|id| {
         let flag = Arc::new(AtomicBool::new(false));
         lock(&state.operations).insert(id.clone(), flag.clone());
@@ -1437,7 +1437,7 @@ fn register_op(state: &AppState, op_id: &Option<String>) -> Option<Arc<AtomicBoo
     })
 }
 
-fn finish_op(state: &AppState, op_id: &Option<String>) {
+pub(crate) fn finish_op(state: &AppState, op_id: &Option<String>) {
     if let Some(id) = op_id {
         lock(&state.operations).remove(id);
     }
@@ -2738,8 +2738,8 @@ pub async fn icon_pack_open(app: AppHandle, path: String) -> AppResult<IconPackI
         lock(&OPEN_ICON_PACK).take();
         let pack = icon_pack(&path)?;
         Ok(IconPackInfo {
-            name: pack.name.clone(),
-            package: pack.package.clone(),
+            name: pack.apk.name.clone(),
+            package: pack.apk.package.clone(),
             icons: pack.icon_count(),
             apps: pack.packages().into_iter().map(String::from).collect(),
         })
@@ -2777,6 +2777,58 @@ pub async fn icon_pack_samples(
     .await
 }
 
+/// What the pack puts around icons it does not have.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IconPackLook {
+    pub patterns: Vec<Vec<u8>>,
+    pub mask: Option<Vec<u8>>,
+    pub border: Option<Vec<u8>>,
+    pub scale: f32,
+}
+
+#[tauri::command]
+pub async fn icon_pack_look(app: AppHandle, path: String) -> AppResult<Option<IconPackLook>> {
+    blocking(app, move |_, _| {
+        let pieces = icon_pack(&path)?.pieces();
+        Ok(pieces.map(|p| IconPackLook { patterns: p.patterns, mask: p.mask, border: p.border, scale: p.scale }))
+    })
+    .await
+}
+
+/// Use the pack's look for the apps it has no icon for.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookChoice {
+    /// Which of the pack's plates.
+    pub pattern: usize,
+    /// Where `transform_config.xml` goes, and what it says.
+    pub config_path: String,
+    pub config: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppIcon {
+    pub name: String,
+    pub package: String,
+    pub png: Vec<u8>,
+    /// Drawn in layers to the edges, for the phone to cut to a shape.
+    pub layered: bool,
+}
+
+/// The icon an app (`.apk`) brings along.
+#[tauri::command]
+pub async fn app_icon(app: AppHandle, path: String) -> AppResult<AppIcon> {
+    blocking(app, move |_, _| {
+        let apk = crate::resources::apk::Apk::open(Path::new(&path))?;
+        let icon = crate::iconpack::launcher_icon(&apk).ok_or_else(|| AppError::invalid("This app's icon could not be read."))?;
+        let name = if apk.name.trim().is_empty() { apk.package.clone() } else { apk.name.clone() };
+        Ok(AppIcon { name, package: apk.package.clone(), png: icon.png, layered: icon.layered })
+    })
+    .await
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IconPackImport {
@@ -2795,23 +2847,38 @@ pub async fn icon_pack_import(
     folder: String,
     packages: Vec<String>,
     style: crate::iconpack::Style,
+    look: Option<LookChoice>,
 ) -> AppResult<IconPackImport> {
     blocking(app, move |state, _| {
         let pack = icon_pack(&path)?;
         let painter = icon_painter(&style)?;
         let (icons, failed) = pack.draw(&pack.plan(&packages.into_iter().collect()), &painter);
-        if icons.is_empty() {
+        if icons.is_empty() && look.is_none() {
             return Err(AppError::invalid("None of these icons could be drawn."));
         }
-        let items = icons.into_iter().map(|(name, png)| (paths::join(&folder, &format!("{name}.png")), png)).collect();
+        let mut items: Vec<(String, Vec<u8>)> = icons.into_iter().map(|(name, png)| (paths::join(&folder, &format!("{name}.png")), png)).collect();
+        if let Some(choice) = look {
+            let mut pieces = pack.pieces().ok_or_else(|| AppError::invalid("This pack has no plate for other apps."))?;
+            let pattern = (choice.pattern < pieces.patterns.len()).then(|| pieces.patterns.swap_remove(choice.pattern));
+            // A piece the pack lacks is written too, or an older one of the theme or the phone's own would be mixed in.
+            let plain = crate::iconpack::plain_piece;
+            for (name, png) in [
+                ("icon_pattern", pattern.unwrap_or_else(|| plain(false))),
+                ("icon_mask", pieces.mask.unwrap_or_else(|| plain(true))),
+                ("icon_border", pieces.border.unwrap_or_else(|| plain(false))),
+            ] {
+                items.push((paths::join(&folder, &format!("{name}.png")), png));
+            }
+            items.push((choice.config_path, choice.config.into_bytes()));
+        }
         with_main(state, |project| {
             let origin = crate::provenance::Source {
-                title: pack.name.clone(),
+                title: pack.apk.name.clone(),
                 author: String::new(),
-                origin: format!("Icon pack · {}", if pack.package.is_empty() { &pack.name } else { &pack.package }),
+                origin: format!("Icon pack · {}", if pack.apk.package.is_empty() { &pack.apk.name } else { &pack.apk.package }),
             };
             let credit = Credit { title: origin.title.clone(), author: String::new(), file: origin.origin.clone() };
-            let result = project.bring_in(items, ConflictPolicy::Overwrite, &format!("Import icons from {}", pack.name), Some(credit))?;
+            let result = project.bring_in(items, ConflictPolicy::Overwrite, &format!("Import icons from {}", pack.apk.name), Some(credit))?;
             remember_origin(state, project, origin, &result.written);
             Ok(IconPackImport { snapshot: snapshot(project, "main"), result, failed })
         })

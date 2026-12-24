@@ -16,6 +16,7 @@ React UI ──invoke──▶ commands.rs ──▶ project / package / validat
 - **Transactions**: every edit runs through `Project::transact`, which records the first *before* and last *after* blob for each touched path, rolls back on error, and pushes one undoable `Change`.
 - **Snapshots** (`project/snapshot.rs`): after each command the UI receives a snapshot with every file's size, kind, component, format, dimensions, density, status (`original` / `modified` / `added`) and revision. Image previews load through the `themeres:` URI scheme, cache-busted by revision.
 - **Export**: `Project::export_entries` writes untouched component archives from their original bytes and rebuilds changed ones with their original child order and per-entry compression. `commands::project_save` writes atomically, verifies against the expected entries, backs up the previous file and updates the saved marker.
+- **Stock resources** (`resources/`): reads Android's compiled formats (`binary.rs`: resource table and binary XML) or an apktool folder (`apk.rs`), and answers for one app what each name shows in light and dark mode, what uses it and how a picture is taken into a theme (`mod.rs`). Icon pack import works on the same reader. Opened apps stay in memory (`AppState.stock`); their pictures are served as `themeres://…/stock/<package>/<light|night>/<name>`. The rest, such as matching names with the theme, is `lib/stockModel.ts`.
 
 ## Frontend
 

@@ -215,6 +215,18 @@ const CONTROLS: Record<string, Paint> = {
   miuix_appcompat_dropdown_popup_list_item_bg_checked_light: 'soft',
   miuix_appcompat_spinner_item_checked_bg_color_light: 'soft',
 };
+/** More of what Xiaomi's apps share, for the ones that have no screen of their own here. */
+const SHARED: Record<string, Paint> = {
+  ...CONTROLS,
+  miuix_recyclerview_card_group_background_light: 'card',
+  miuix_preference_category_text_color_light: 'link',
+  miuix_preference_right_text_color_normal_light: 'note',
+  miuix_preference_secondary_text_color_checked_light: 'link',
+  miuix_appcompat_arrow_right_normal_fill_color_light: 'faint',
+  miuix_appcompat_edit_text_search_hint_color_light: 'faint',
+  miuix_appcompat_edit_text_border_color_light: 'accent',
+  miuix_appcompat_link_text_light: 'link',
+};
 const APPS: Partial<Record<SchemeArea, string>> = { settings: PARTS.set, phone: PARTS.tel, messages: PARTS.sms };
 
 export interface SchemeColor {
@@ -252,6 +264,17 @@ export function schemeColors(scheme: Scheme, areas: ReadonlySet<SchemeArea>, inT
     for (const name of Object.keys(light)) set(PARTS.cc, name, light[name], night[name]);
   }
   return [...out.values()];
+}
+
+/** Shared system resources: no colour in them is known by name. */
+const FRAMEWORK = /^framework-/;
+
+/** A scheme's colours for one app or system part. Empty where none are known. */
+export function partColors(scheme: Scheme, part: string): SchemeColor[] {
+  const own = schemeColors(scheme, new Set(SCHEME_AREAS.map((a) => a.id)), (p) => p === part).filter((c) => c.part === part);
+  if (own.length || FRAMEWORK.test(part)) return own;
+  const side = { light: paints(scheme, 'light'), night: paints(scheme, 'night') };
+  return Object.entries(SHARED).map(([name, paint]) => ({ part, name, light: side.light[paint], night: side.night[paint] }));
 }
 
 /** The scheme a theme's own colours follow, to go on from; null when it lacks one of the two that tell. */

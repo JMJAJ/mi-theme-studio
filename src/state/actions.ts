@@ -5,7 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { api, errorCode, errorMessage, newOpId, resourceUrl } from '../lib/api';
 import { fileName, joinPath, parentOf, partPaths, validateName } from '../lib/paths';
-import type { AdbLogEntry, CompositionRequest, ConflictPolicy, DownloadedTheme, IconPackStyle, MediaTarget, ExportProgress, NinePatchUpdate, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
+import type { AdbLogEntry, CompositionRequest, ConflictPolicy, DownloadedTheme, IconPackStyle, LookChoice, MediaTarget, ExportProgress, NinePatchUpdate, ProjectSnapshot, SaveResult, Slot, ThemeManagerSupport } from '../lib/types';
 import { formatBytes, plural } from '../lib/format';
 import { forgetPicks, saveColors } from './colors';
 import { useMirrorStream } from './mirrorStream';
@@ -624,11 +624,11 @@ export async function addAppIcon(pkg: string, label: string, folder: string) {
   toast('success', `Icon for ${label} added`);
 }
 
-/** Take these apps' icons from an icon pack. `container` is the archive to create first, if any. */
-export async function importIconPack(job: { path: string; folder: string; container: string | null; packages: string[]; style: IconPackStyle; name: string }) {
+/** Take these apps' icons from an icon pack, and with `look` its plate for the others. `container` is the archive to create first, if any. */
+export async function importIconPack(job: { path: string; folder: string; container: string | null; packages: string[]; style: IconPackStyle; name: string; look: LookChoice | null }) {
   if (!getState().project) return false;
   if (job.container && !(await ensureContainer(job.container))) return false;
-  const response = await guard('Import icon pack', () => api.iconPackImport(job.path, job.folder, job.packages, job.style), 'Importing icons…');
+  const response = await guard('Import icon pack', () => api.iconPackImport(job.path, job.folder, job.packages, job.style, job.look), 'Importing icons…');
   if (!response) return false;
   applySnapshot(response.snapshot);
   const { failed, result } = response;

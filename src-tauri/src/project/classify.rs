@@ -48,6 +48,13 @@ pub const COMPONENTS: &[ComponentDef] = &[
         archive: true,
     },
     ComponentDef {
+        id: "aod",
+        label: "Always-on display",
+        description: "What the phone shows with its screen off (aod)",
+        default_root: "aod",
+        archive: true,
+    },
+    ComponentDef {
         id: "icons",
         label: "Icons",
         description: "App icons and icon masks (icons)",
@@ -140,6 +147,7 @@ pub fn component_of(path: &str) -> &'static str {
         "preview" | "previews" => "previews",
         "wallpaper" | "wallpapers" => "wallpapers",
         "lockscreen" | "lockstyle" | "lock_screen" => "lockscreen",
+        "aod" => "aod",
         "icons" | "fancy_icons" | "fancyicons" => "icons",
         "com.android.systemui" => "systemui",
         "framework-res" | "framework-miui-res" | "miui" | "com.miui.core" | "miui-res" => {
@@ -234,6 +242,8 @@ mod tests {
         assert_eq!(component_of("framework-res"), "framework");
         assert_eq!(component_of("com.android.contacts"), "apps");
         assert_eq!(component_of("clock_2x4!/manifest.xml"), "widgets");
+        assert_eq!(component_of("aod!/content/manifest.xml"), "aod");
+        assert_eq!(component_of("com.miui.aod"), "apps");
         assert_eq!(component_of("ringtones/a.ogg"), "sounds");
         assert_eq!(component_of("random.bin"), "other");
     }

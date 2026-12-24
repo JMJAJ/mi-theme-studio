@@ -95,6 +95,24 @@ export const LOCK_BLOCKS: LockBlock[] = [
  * restyle. `{x}` is the left edge of a centred box, `{cx}` / `{cy}` its centre,
  * `{x1}` its right edge and `{y}` its top.
  */
+/** The apps with something new, on the always-on display: the phone hands over their icons there. */
+export const NOTICES_BLOCK: LockBlock = {
+  id: 'notices',
+  label: 'Notification icons',
+  hint: 'The apps with something new, in a row',
+  w: 432,
+  h: 72,
+  binder: {
+    name: 'mts_notices',
+    xml: `<ContentProviderBinder name="mts_notices" uri="content://aod.notification/notifications" columns="icon" countName="hasnotifications">
+${[0, 1, 2, 3].map((i) => `    <Variable name="notice_icon${i}" type="blob.bitmap" column="icon" row="${i}"/>`).join('\n')}
+</ContentProviderBinder>`,
+  },
+  body: (n) => `<Group name="${n}" x="{cx}-min(#hasnotifications,4)*60+24" y="{y}" visibility="#notification_enable">
+${[0, 1, 2, 3].map((i) => `    <Image name="notice_icon${i}" x="${i * 120}" y="0" w="72" h="72" visibility="gt(#hasnotifications,${i})"/>`).join('\n')}
+</Group>`,
+};
+
 export const BASIC_BLOCKS: LockBlock[] = [
   {
     id: 'text',

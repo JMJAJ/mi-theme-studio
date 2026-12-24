@@ -1,16 +1,16 @@
 //! `themeres:` URI scheme serving package files and device screenshots to
 //! `<img>` elements without sending bytes through IPC.
 //!
-//! URLs: `themeres://localhost/{main|ref|mixer-…}/{percent-encoded path}?v={rev}`
-//! and `themeres://localhost/shot/{id}` (on Windows the webview uses
-//! `http://themeres.localhost/...`).
+//! URLs: `themeres://localhost/{main|ref|mixer-…}/{percent-encoded path}?v={rev}`,
+//! `themeres://localhost/shot/{id}` and `themeres://localhost/stock/{package}/{light|night}/{name}`
+//! (on Windows the webview uses `http://themeres.localhost/...`).
 
 use crate::project::classify::kind_of;
 use crate::state::{lock, with_slot, AppState};
 use percent_encoding::percent_decode_str;
 use std::sync::Arc;
 use tauri::http::{header, Request, Response, StatusCode};
-use tauri::{Manager, Runtime, UriSchemeContext};
+use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
 fn mime(format: Option<&str>, kind: &str) -> &'static str {
     match format {
@@ -55,11 +55,18 @@ fn respond(
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
-pub fn handle<R: Runtime>(
-    ctx: UriSchemeContext<'_, R>,
-    request: Request<Vec<u8>>,
-) -> Response<Vec<u8>> {
-    let state = ctx.app_handle().state::<AppState>();
+/// Pictures of an app are unpacked and drawn when they are asked for, so they
+/// are made away from the window's own thread.
+pub fn handle<R: Runtime>(ctx: UriSchemeContext<'_, R>, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
+    let app = ctx.app_handle().clone();
+    if request.uri().path().trim_start_matches('/').starts_with("stock/") {
+        tauri::async_runtime::spawn_blocking(move || responder.respond(answer(&app.state::<AppState>(), &request)));
+    } else {
+        responder.respond(answer(&app.state::<AppState>(), &request));
+    }
+}
+
+fn answer(state: &AppState, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let raw_path = request.uri().path().trim_start_matches('/');
     let (slot, rest) = raw_path.split_once('/').unwrap_or((raw_path, ""));
     let decoded = percent_decode_str(rest).decode_utf8_lossy().into_owned();
@@ -73,7 +80,7 @@ pub fn handle<R: Runtime>(
     };
     match slot {
         _ if slot == "main" || slot == "ref" || slot.starts_with("mixer-") => {
-            let Some(blob) = with_slot(&state, slot, |project| project?.files.get(&decoded).cloned()) else {
+            let Some(blob) = with_slot(state, slot, |project| project?.files.get(&decoded).cloned()) else {
                 return not_found();
             };
             let probe = blob.probe();
@@ -90,6 +97,15 @@ pub fn handle<R: Runtime>(
                 .map(|s| s.data.clone());
             match data {
                 Some(data) => respond(StatusCode::OK, "image/png", data.as_ref().clone(), true),
+                None => not_found(),
+            }
+        }
+        "stock" => {
+            let mut parts = decoded.splitn(3, '/');
+            let (package, mode, name) = (parts.next().unwrap_or(""), parts.next(), parts.next().unwrap_or(""));
+            let stock = lock(&state.stock).get(package).cloned();
+            match stock.and_then(|s| s.show(name, mode == Some("night"))) {
+                Some(shown) => respond(StatusCode::OK, shown.mime, shown.data, true),
                 None => not_found(),
             }
         }

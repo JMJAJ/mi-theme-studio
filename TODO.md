@@ -49,12 +49,15 @@
 - [ ] Try the control center and volume sizes on phones with HyperOS 2 and 3, and note which ones older versions ignore.
 - [ ] Sizes and ready-made styles for notifications.
 - [ ] Power menu in the system screens preview.
-- [ ] MAML runtime preview for lock screens, clocks and widgets.
+- [x] MAML runtime preview for lock screens, clocks and widgets: touches, commands, animations, notifications, music, weather, screen off and always-on display, on a timeline that can be scrubbed. Checked against four lock screens and two clocks, not yet side by side with a phone.
 - [x] Nine-patch editor: stretch/padding overlay, ruler editing, stretched preview; compiled (npTc) and source (border) formats.
-- [ ] Template-based "new component" scaffolds (with user-supplied templates; vendor templates are not bundled).
+- [x] New parts from templates: lock screens, 4×2 and 4×3 home clocks, always-on displays, light and dark colour files for apps and system parts. All made here; vendor templates are not bundled. The always-on display follows the layout real themes use, not yet tried on a phone.
+- [x] Stock resource browser: colours, sizes and pictures of the phone's own apps (`.apk`, apktool folder, or read over ADB) next to the theme, with where they show and what uses them. Checked with Settings, System UI, its plug-in, Clock, POCO Launcher and `framework-res` from HyperOS 3. Reading from a phone is not yet tried on one.
+- [ ] Stock resources: check on a phone that a colour which switches between states cannot be set directly. Two finished themes set 865 colours and none of them is one.
+- [ ] Your own templates: keep a part of a theme as one to start from.
 - [x] Round-trip checks against real packages (`MTS_SAMPLES`): byte-identical untouched export, reopen, edit locality, validation. Current `<theme>` root and localized `<titles>` handled.
 - [x] Icon pack import (`.apk`): appfilter mapping, bitmap/vector/adaptive icons, recolour and background, source recorded. Not yet checked on a phone.
-- [ ] Icon packs: `iconback`/`iconmask`/`iconupon` as the theme's mask for uncovered apps.
+- [x] Apps without an icon: plate, mask, frame, size and colour filters (`icon_pattern`, `icon_mask`, `icon_border`, `transform_config.xml`) edited with a preview, icon packs' `iconback`/`iconmask`/`iconupon` taken over, and a coverage report. The preview follows HyperOS's own drawing steps; not yet compared on a phone.
 - [x] Multi-file find-and-replace across text and XML files (inside component archives too), one undoable change, XML kept well-formed.
 
 ## Research notes

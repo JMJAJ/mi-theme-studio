@@ -35,6 +35,7 @@ import { COMMANDS, isEnabled, targetFolder } from './state/commands';
 import { matches, isTextTarget } from './lib/shortcuts';
 import { api, type DesignerStatus, type DesignerUploadProgress } from './lib/api';
 import { onDesignerSession, usePublish } from './state/publish';
+import { notifyLiveThemeOnOpen } from './state/publishNotes';
 import * as A from './state/actions';
 import { installZoom } from './state/zoom';
 import { startUpdateChecks } from './state/updater';
@@ -218,10 +219,14 @@ function useDesignerSession() {
       const before = useStore.getState().designer?.message;
       useStore.setState({ designer });
       onDesignerSession(designer.signedIn);
+      if (designer.signedIn) void notifyLiveThemeOnOpen();
       // Why signing in did not work, said once.
       if (designer.message && designer.message !== before) toast('warning', designer.message);
     };
-    api.designerStatus().then((designer) => useStore.setState({ designer })).catch(() => undefined);
+    api.designerStatus().then((designer) => {
+      useStore.setState({ designer });
+      if (designer.signedIn) void notifyLiveThemeOnOpen();
+    }).catch(() => undefined);
     keep(listen<DesignerStatus>('designer-session', (event) => adopt(event.payload)));
     keep(listen('designer-login-closed', () => {
       usePublish.setState({ signingIn: false });

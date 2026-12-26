@@ -9,6 +9,7 @@ import type { AdbLogEntry, CompositionRequest, ConflictPolicy, DownloadedTheme, 
 import { formatBytes, plural } from '../lib/format';
 import { forgetPicks, saveColors } from './colors';
 import { useMirrorStream } from './mirrorStream';
+import { notifyLiveThemeOnOpen } from './publishNotes';
 import {
   choiceDialog,
   confirmDialog,
@@ -333,6 +334,7 @@ export async function openPackage(path?: string) {
   const snapshot = await guard('Open package', () => api.projectOpen(chosen), `Opening ${fileName(chosen.replace(/\\/g, '/'))}…`);
   if (!snapshot) return;
   resetWorkspace(snapshot);
+  void notifyLiveThemeOnOpen(snapshot);
   const report = snapshot.importReport;
   const notes: string[] = [];
   if (report?.nestedArchives.length) notes.push(`${plural(report.nestedArchives.length, 'component archive')}`);

@@ -18,7 +18,7 @@ import {
   type Who,
 } from '../lib/publishRecord';
 import type { ProjectSnapshot } from '../lib/types';
-import { useStore } from './store';
+import { toast, useStore } from './store';
 
 const KEY = 'mts.publish.v1';
 const MAX_RECORDS = 60;
@@ -47,6 +47,11 @@ export const whoIs = (project: ProjectSnapshot | null): Who => ({ path: project?
 
 export const recordOf = (who: Who) => findRecord(useNotes.getState().records, who);
 export const currentRecord = () => recordOf(whoIs(useStore.getState().project));
+
+export interface StationNoteResult {
+  record: PublishRecord | null;
+  becameLive: boolean;
+}
 
 /** The open theme's notes, or null when there are none yet. */
 export function useRecord(): PublishRecord | null {
@@ -96,11 +101,42 @@ export function answerOf(row: Pick<DesignerProductRow, 'auditId' | 'auditState' 
 }
 
 /** Keeps what the station says about a theme: it forgets the reasons once the theme is sent again. */
-export function noteStation(row: DesignerProductRow | DesignerProductDetail, version?: string, reasons?: string[]) {
+export function noteStation(row: DesignerProductRow | DesignerProductDetail, version?: string, reasons?: string[]): StationNoteResult {
   const who: Who = { productId: row.productId, title: row.productName };
   // The store's name is cut to 18 characters, so it does not replace the theme's own.
   const known = recordOf(who);
-  changeRecord(who, (r) => noteAnswer(r, answerOf(row, version, reasons)), { productId: row.productId, title: known?.title || row.productName });
+  const next = changeRecord(who, (r) => noteAnswer(r, answerOf(row, version, reasons)), { productId: row.productId, title: known?.title || row.productName });
+  const beforeLive = known?.reviews.at(-1)?.state === 'live';
+  const afterLive = next?.reviews.at(-1)?.state === 'live';
+  return { record: next, becameLive: !beforeLive && !!afterLive };
+}
+
+const liveChecks = new Map<string, Promise<boolean>>();
+
+/** Checks the open theme once after startup/open and announces a newly live submission. */
+export function notifyLiveThemeOnOpen(project = useStore.getState().project): Promise<boolean> {
+  if (!project || !useStore.getState().designer?.signedIn) return Promise.resolve(false);
+  const key = project.sourcePath || project.title;
+  const previous = liveChecks.get(key);
+  if (previous) return previous;
+
+  const check = (async () => {
+    try {
+      const record = recordOf(whoIs(project));
+      const rows = (await api.designerProducts())?.data ?? [];
+      const row = rows.find((entry) => (record?.productId && entry.productId === record.productId) || sameName(entry.productName, project.title));
+      if (!row) return false;
+      const result = noteStation(row, row.versionName ?? undefined);
+      if (!result.becameLive) return false;
+      toast('success', `“${record?.title || project.title}” is now live on Xiaomi Themes.`);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  liveChecks.set(key, check);
+  void check.finally(() => liveChecks.delete(key));
+  return check;
 }
 
 /** Whether a rejected theme's reasons still have to be fetched: only for themes with notes, and the open one. */

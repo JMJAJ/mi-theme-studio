@@ -15,6 +15,7 @@ const good: ReadinessInput = {
   totalBytes: 5000,
   validation: { errors: 0, warnings: 0 },
   declared: 'V17',
+  targetGaps: [],
   hasDetails: true,
   own: { title: 'Night Garden', version: '1.0' },
   page: { productName: 'Night Garden', versionName: '1.0', designerName: 'Ann', authorName: 'Ann', description: 'Lanterns.', changeLog: '' },
@@ -85,6 +86,12 @@ describe('publish readiness', () => {
     expect(open({ own: { title: 'Blue Girl and Pink Flowers', version: '1.0' }, page: { ...good.page, productName: 'Blue Girl and Pink' } })).toEqual([]);
     expect(open({ declared: 'V15' })).toEqual(['warn target']);
     expect(open({ declared: null })).toEqual(['warn target']);
+  });
+
+  it('stops a HyperOS 3 theme the station would refuse', () => {
+    const [check] = run({ targetGaps: ['the <MIUI-Theme> root', 'editor version 2.0.8'] }).filter((c) => c.id === 'target');
+    expect(check).toMatchObject({ state: 'bad', fix: { to: 'fix-target' } });
+    expect(check.why).toContain('the <MIUI-Theme> root and editor version 2.0.8');
   });
 
   it('judges the proof the way reviewers do', () => {

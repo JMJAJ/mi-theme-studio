@@ -1,10 +1,9 @@
 // Which system the exported theme declares itself for (uiVersion and friends).
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
-import { metaField, targetFields, targetOf, THEME_TARGETS } from '../../lib/themeTarget';
+import { gapsInWords, metaField, targetGaps, targetOf, THEME_TARGETS } from '../../lib/themeTarget';
 import type { MetadataView } from '../../lib/types';
-import * as A from '../../state/actions';
-import { usePublish } from '../../state/publish';
+import { makeFor } from '../../state/publish';
 import { useStore } from '../../state/store';
 
 export function TargetPicker() {
@@ -23,14 +22,14 @@ export function TargetPicker() {
   if (!meta?.exists || meta.error) return null;
   const current = targetOf(meta);
   const declared = metaField(meta, 'uiVersion');
+  const gaps = targetGaps(meta);
 
   const pick = async (uiVersion: string) => {
     const target = THEME_TARGETS.find((t) => t.uiVersion === uiVersion);
     if (!target) return;
     setBusy(true);
-    const ok = await A.updateMetadata(targetFields(target, meta), `Make for ${target.label}`);
+    await makeFor(target);
     setBusy(false);
-    if (ok && !usePublish.getState().updateOf) usePublish.setState({ miuiVersion: target.station });
   };
 
   return (
@@ -43,6 +42,12 @@ export function TargetPicker() {
             <option key={t.uiVersion} value={t.uiVersion}>{t.label}</option>
           ))}
         </select>
+        {current && gaps.length > 0 && (
+          <span className="field-hint" style={{ color: 'var(--warn)' }}>
+            Says UI {current.uiVersion} but lacks {gapsInWords(gaps)}, which Xiaomi’s editor writes and the station checks for.{' '}
+            <button className="btn-link" disabled={busy} onClick={() => void pick(current.uiVersion)}>Add them</button>
+          </span>
+        )}
         <span className="field-hint">
           Sets the versions in <code>description.xml</code>; it can be undone. Artwork is not converted, so check Settings, notification shade and other app parts on a phone if they were drawn for another version.
         </span>

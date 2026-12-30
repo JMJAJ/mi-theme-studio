@@ -4,6 +4,7 @@
 import type { DesignerProofEntry } from './api';
 import { formatBytes, plural } from './format';
 import type { ReviewReason } from './publishRecord';
+import { gapsInWords } from './themeTarget';
 import type { FileInfo } from './types';
 
 export type CheckState = 'ok' | 'warn' | 'bad';
@@ -11,6 +12,7 @@ export type FixTo =
   | 'details'
   | 'create-details'
   | 'target'
+  | 'fix-target'
   | 'parts'
   | 'validate'
   | 'problems'
@@ -42,6 +44,8 @@ export interface ReadinessInput {
   validation: { errors: number; warnings: number } | null;
   /** The system description.xml declares, as the station calls it. */
   declared: 'V15' | 'V17' | null;
+  /** What description.xml lacks for the system it declares, in words (see targetGaps). */
+  targetGaps: string[];
   hasDetails: boolean;
   /** The theme's own name and version, to compare with the store page. */
   own: { title: string; version: string };
@@ -134,7 +138,16 @@ function themeChecks({ files, validation: v, declared, chosen, ...input }: Readi
   else if (v.errors) add('files', 3, 'bad', `${plural(v.errors, 'error')} in the files`, 'Broken XML or pictures can make a part fail, or the whole theme be refused.', { label: 'Show problems', to: 'problems' });
   else add('files', 3, 'ok', v.warnings ? `No errors, ${plural(v.warnings, 'warning')}` : 'No broken files found', 'XML, picture headers and the files layouts point at were checked.');
 
-  if (chosen && declared && chosen.station !== declared && chosen.station !== 'V12')
+  if (declared && input.targetGaps.length)
+    add(
+      'target',
+      3,
+      'bad',
+      `Says ${SYSTEM[declared]} but is not written like a ${SYSTEM[declared]} theme`,
+      `It lacks ${gapsInWords(input.targetGaps)}. Xiaomi’s editor writes them, and the station refuses ${SYSTEM[declared]} uploads without them.`,
+      { label: 'Add them', to: 'fix-target' },
+    );
+  else if (chosen && declared && chosen.station !== declared && chosen.station !== 'V12')
     add('target', 2, 'warn', `Made for ${SYSTEM[declared]}, sent as ${SYSTEM[chosen.station]}`, 'The system chosen for the store and the one in the theme’s details should be the same.', { label: 'Store details', to: 'store-page' });
   else if (declared) add('target', 2, 'ok', `Made for ${SYSTEM[declared]}`, 'The theme’s details name a system the station accepts.');
   else if (input.hasDetails)

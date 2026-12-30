@@ -10,10 +10,17 @@ export interface ThemeTarget {
   adapter: string;
   /** The Design Station's name for the same target. */
   station: 'V15' | 'V17';
+  /**
+   * What else Xiaomi's editor writes for this target. The station refuses a HyperOS 3
+   * upload that keeps the older `<theme>` root or has no editor version, even when its
+   * uiVersion says 17.
+   */
+  root?: string;
+  editorVersion?: string;
 }
 
 export const THEME_TARGETS: ThemeTarget[] = [
-  { uiVersion: '17', label: 'HyperOS 3 (UI 17)', adapter: '3.3', station: 'V17' },
+  { uiVersion: '17', label: 'HyperOS 3 (UI 17)', adapter: '3.3', station: 'V17', root: 'MIUI-Theme', editorVersion: '2.0.8' },
   { uiVersion: '15', label: 'HyperOS 1 and 2 (UI 15)', adapter: '3.1', station: 'V15' },
 ];
 
@@ -27,14 +34,48 @@ export const metaField = (view: MetadataView | null | undefined, name: string) =
 
 export const targetOf = (view: MetadataView | null | undefined) => THEME_TARGETS.find((t) => t.uiVersion === metaField(view, 'uiVersion')) ?? null;
 
+/** Whether dotted version `a` is older than `b`; anything unreadable counts as older. */
+function older(a: string, b: string) {
+  const parts = (v: string) => v.split('.').map((n) => (/^\d+$/.test(n) ? Number(n) : NaN));
+  const [x, y] = [parts(a), parts(b)];
+  if (x.some(Number.isNaN)) return true;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d) return d < 0;
+  }
+  return false;
+}
+
 /** The description.xml edits that make a theme declare `target`. */
-export function targetFields(target: ThemeTarget, view: MetadataView | null): FieldUpdate[] {
+export function targetChanges(target: ThemeTarget, view: MetadataView | null): { fields: FieldUpdate[]; root?: string } {
   const fields: FieldUpdate[] = [
     { name: 'uiVersion', value: target.uiVersion },
     { name: 'miuiAdapterVersion', value: target.adapter },
   ];
   // A theme from a newer editor may carry newer values, so only fill these in.
+  const editor = metaField(view, 'editorVersion');
+  if (target.editorVersion && (!editor || older(editor, target.editorVersion))) fields.push({ name: 'editorVersion', value: target.editorVersion });
   if (!metaField(view, 'resourceType')) fields.push({ name: 'resourceType', value: 'theme' });
   if (!metaField(view, 'moduleVersion')) fields.push({ name: 'moduleVersion', value: MODULE_VERSION });
-  return fields;
+  return target.root && view?.root !== target.root ? { fields, root: target.root } : { fields };
+}
+
+export const gapsInWords = (gaps: string[]) => (gaps.length > 1 ? `${gaps.slice(0, -1).join(', ')} and ${gaps[gaps.length - 1]}` : (gaps[0] ?? ''));
+
+/**
+ * What the theme still lacks to be the target its uiVersion names, in words; empty when
+ * nothing does (or it names no target this app knows).
+ */
+export function targetGaps(view: MetadataView | null | undefined): string[] {
+  const target = targetOf(view);
+  // Older systems take what themes have always carried.
+  if (!view || !target?.root) return [];
+  const gaps: string[] = [];
+  if (view.root !== target.root) gaps.push(`the <${target.root}> root`);
+  const editor = metaField(view, 'editorVersion');
+  if (target.editorVersion && (!editor || older(editor, target.editorVersion))) gaps.push(`editor version ${target.editorVersion}`);
+  if (metaField(view, 'miuiAdapterVersion') !== target.adapter) gaps.push(`adapter version ${target.adapter}`);
+  if (!metaField(view, 'resourceType')) gaps.push('the resource type');
+  if (!metaField(view, 'moduleVersion')) gaps.push('the module versions');
+  return gaps;
 }

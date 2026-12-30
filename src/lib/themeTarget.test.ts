@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { targetFields, targetOf, THEME_TARGETS } from './themeTarget';
+import { targetChanges, targetGaps, targetOf, THEME_TARGETS } from './themeTarget';
 import type { MetadataView } from './types';
 
-const view = (values: Record<string, string>): MetadataView => ({
+const view = (values: Record<string, string>, root = 'MIUI-Theme'): MetadataView => ({
   exists: true,
-  root: 'MIUI-Theme',
+  root,
   error: null,
   localized: [],
   fields: Object.entries(values).map(([name, value]) => ({ name, value, attributes: [], complex: false })),
 });
-const os3 = THEME_TARGETS[0];
+const [os3, os2] = THEME_TARGETS;
+const MODULES =
+  'com.android.contacts:0.0.2;com.android.mms:0.0.2;com.android.settings:0.0.2;com.android.systemui:0.0.2;com.miui.home:0.0.2;com.miui.notification:0.0.2;com.miui.securitycenter:0.0.2;framework-res:0.0.2;';
+/** What Xiaomi's editor exports for HyperOS 3. */
+const official = { uiVersion: '17', editorVersion: '2.0.8', resourceType: 'theme', moduleVersion: MODULES, miuiAdapterVersion: '3.3' };
 
 describe('theme target', () => {
   it('recognises the declared target', () => {
@@ -20,17 +24,29 @@ describe('theme target', () => {
   });
 
   it('writes what the official editor writes for HyperOS 3', () => {
-    expect(Object.fromEntries(targetFields(os3, view({ uiVersion: '15' })).map((f) => [f.name, f.value]))).toEqual({
-      uiVersion: '17',
-      miuiAdapterVersion: '3.3',
-      resourceType: 'theme',
-      moduleVersion:
-        'com.android.contacts:0.0.2;com.android.mms:0.0.2;com.android.settings:0.0.2;com.android.systemui:0.0.2;com.miui.home:0.0.2;com.miui.notification:0.0.2;com.miui.securitycenter:0.0.2;framework-res:0.0.2;',
-    });
+    const changes = targetChanges(os3, view({ uiVersion: '15', miuiAdapterVersion: '3.1' }, 'theme'));
+    expect(changes.root).toBe('MIUI-Theme');
+    expect(Object.fromEntries(changes.fields.map((f) => [f.name, f.value]))).toEqual(official);
   });
 
-  it('keeps module versions and resource type the theme already has', () => {
-    const names = targetFields(os3, view({ moduleVersion: 'com.miui.home:0.0.9;', resourceType: 'theme' })).map((f) => f.name);
-    expect(names).toEqual(['uiVersion', 'miuiAdapterVersion']);
+  it('keeps what the theme already has', () => {
+    const changes = targetChanges(os3, view({ moduleVersion: 'com.miui.home:0.0.9;', resourceType: 'theme', editorVersion: '2.1.0' }));
+    expect(changes.root).toBeUndefined();
+    expect(changes.fields.map((f) => f.name)).toEqual(['uiVersion', 'miuiAdapterVersion']);
+    expect(targetChanges(os3, view({ editorVersion: '1.9.4' })).fields.find((f) => f.name === 'editorVersion')?.value).toBe('2.0.8');
+  });
+
+  it('leaves the root and editor alone for HyperOS 1 and 2', () => {
+    const changes = targetChanges(os2, view({ uiVersion: '17' }, 'theme'));
+    expect(changes.root).toBeUndefined();
+    expect(changes.fields.map((f) => f.name)).not.toContain('editorVersion');
+  });
+
+  it('says what a HyperOS 3 theme still lacks', () => {
+    expect(targetGaps(view(official))).toEqual([]);
+    // What only raising uiVersion gives: the station refuses it.
+    expect(targetGaps(view({ ...official, editorVersion: '' }, 'theme'))).toEqual(['the <MIUI-Theme> root', 'editor version 2.0.8']);
+    expect(targetGaps(view({ uiVersion: '15', miuiAdapterVersion: '3.2' }, 'theme'))).toEqual([]);
+    expect(targetGaps(view({ uiVersion: '18' }, 'theme'))).toEqual([]);
   });
 });

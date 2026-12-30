@@ -800,8 +800,8 @@ export async function applyDraft(path: string): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // metadata
 
-export async function updateMetadata(fields: { name: string; value: string }[], label?: string, localized?: LocalizedText[]) {
-  const snapshot = await guard('Theme details', () => api.metadataUpdate(fields, label, localized));
+export async function updateMetadata(fields: { name: string; value: string }[], label?: string, localized?: LocalizedText[], root?: string) {
+  const snapshot = await guard('Theme details', () => api.metadataUpdate(fields, label, localized, root));
   if (snapshot) applySnapshot(snapshot);
   return !!snapshot;
 }

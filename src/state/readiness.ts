@@ -7,11 +7,11 @@ import { partName } from '../lib/partNames';
 import { fileName } from '../lib/paths';
 import { isMoving, leftovers, missingPreviews, readiness, verdict, type Check, type FixTo, type Verdict } from '../lib/publishReadiness';
 import { rejectedReview, showsInPreviews, staleParts, type PartPrint } from '../lib/publishRecord';
-import { targetOf } from '../lib/themeTarget';
+import { targetGaps, targetOf } from '../lib/themeTarget';
 import type { MetadataView, ProjectSnapshot } from '../lib/types';
 import { openPreviews } from '../components/views/PreviewGenerator';
 import * as A from './actions';
-import { copyDetails, detailsFrom, existingEntry, fillForm, pausePublishing, projectId, resumePublishing, signIn, startPublishing, ticked, usePublish, usePublished } from './publish';
+import { copyDetails, detailsFrom, existingEntry, fillForm, makeFor, pausePublishing, projectId, resumePublishing, signIn, startPublishing, ticked, usePublish, usePublished } from './publish';
 import { useRecord } from './publishNotes';
 import { useStore } from './store';
 
@@ -97,6 +97,7 @@ export function useReadiness(): Readiness | null {
       totalBytes: project.totalBytes,
       validation,
       declared: targetOf(facts.meta)?.station ?? null,
+      targetGaps: targetGaps(facts.meta),
       hasDetails: project.files.some((f) => f.path === 'description.xml'),
       own,
       page,
@@ -141,6 +142,10 @@ export function runFix(to: FixTo) {
       return void A.createDescription();
     case 'target':
       return showSection('theme-target-section');
+    case 'fix-target': {
+      const target = targetOf(useFacts.getState().meta);
+      return void (target ? makeFor(target) : showSection('theme-target-section'));
+    }
     case 'parts':
       return A.goTo('design');
     case 'validate':

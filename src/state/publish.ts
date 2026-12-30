@@ -22,7 +22,7 @@ import { partName } from '../lib/partNames';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { formatBytes, plural } from '../lib/format';
-import { metaField, targetOf } from '../lib/themeTarget';
+import { metaField, targetChanges, targetOf, type ThemeTarget } from '../lib/themeTarget';
 import { applyAllDrafts, goTo, updateMetadata } from './actions';
 import { changeRecord, currentRecord, noteStation, recordOf, wantsReasons, whoIs } from './publishNotes';
 import { toast, useStore } from './store';
@@ -310,6 +310,15 @@ async function prefill() {
   } catch {
     // No project details yet; the fields stay editable.
   }
+}
+
+/** Makes description.xml declare `target` the way Xiaomi's editor writes it. */
+export async function makeFor(target: ThemeTarget) {
+  const meta = await api.metadataGet().catch(() => null);
+  const { fields, root } = targetChanges(target, meta);
+  const ok = await updateMetadata(fields, `Make for ${target.label}`, undefined, root);
+  if (ok && !get().updateOf) set({ miuiVersion: target.station });
+  return ok;
 }
 
 /** A new theme goes to the station as the system its description.xml declares. */

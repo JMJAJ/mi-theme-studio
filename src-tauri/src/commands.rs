@@ -951,6 +951,7 @@ pub async fn metadata_update(
     fields: Vec<FieldUpdate>,
     localized: Option<Vec<LocalizedUpdate>>,
     label: Option<String>,
+    root: Option<String>,
 ) -> AppResult<ProjectSnapshot> {
     blocking(app, move |state, _| {
         with_main(state, |project| {
@@ -961,6 +962,9 @@ pub async fn metadata_update(
             let mut updated = metadata::update(current.as_deref(), &fields)?;
             if !texts.is_empty() {
                 updated = metadata::update_localized(&updated, &texts)?;
+            }
+            if let Some(root) = root {
+                updated = metadata::set_root(&updated, &root)?;
             }
             let label = label.unwrap_or_else(|| match fields.as_slice() {
                 [one] => format!("Edit {}", one.name),

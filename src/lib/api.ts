@@ -153,7 +153,8 @@ export const api = {
 
   metadataGet: (slot: Slot = 'main') => call<MetadataView>('metadata_get', { slot }),
   /** Texts per language that were copies of a changed field change with it. */
-  metadataUpdate: (fields: FieldUpdate[], label?: string, localized?: LocalizedText[]) => call<ProjectSnapshot>('metadata_update', { fields, localized, label }),
+  /** `root` renames description.xml's root element (MIUI-Theme or theme). */
+  metadataUpdate: (fields: FieldUpdate[], label?: string, localized?: LocalizedText[], root?: string) => call<ProjectSnapshot>('metadata_update', { fields, localized, label, root }),
   /** A fingerprint of each part of the open theme, or of the .mtz at `path`. */
   themePrints: (path?: string) => call<PartPrint[]>('theme_prints', { path }),
 

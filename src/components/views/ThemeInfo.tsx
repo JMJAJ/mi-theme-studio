@@ -12,7 +12,7 @@ const KNOWN: { name: string; label: string; hint: string; wide?: boolean; multil
   { name: 'version', label: 'Version', hint: 'Your own version, e.g. 1.0.' },
   { name: 'author', label: 'Author', hint: 'Credited creator.' },
   { name: 'designer', label: 'Designer', hint: 'Optional designer attribution.' },
-  { name: 'uiVersion', label: 'UI version', hint: 'System the theme is made for: 17 for HyperOS 3, 15 for HyperOS 1 and 2. Check & export sets this and the adapter version together.' },
+  { name: 'uiVersion', label: 'UI version', hint: 'System the theme is made for: 17 for HyperOS 3, 15 for HyperOS 1 and 2. Check & export sets this together with the adapter version and, for HyperOS 3, the editor version and the MIUI-Theme root.' },
   { name: 'miuiAdapterVersion', label: 'Adapter version', hint: 'Editor/adapter version field used by some packages.' },
   { name: 'description', label: 'Description', hint: 'Short description of the theme.', wide: true, multiline: true },
   { name: 'keywords', label: 'Keywords', hint: 'Semicolon-separated keywords.', wide: true },

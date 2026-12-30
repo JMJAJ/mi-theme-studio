@@ -64,11 +64,74 @@ pub struct FieldUpdate {
     pub value: String,
 }
 
+/// What Xiaomi's theme editor declares for HyperOS 3. The station refuses a
+/// HyperOS 3 upload whose description.xml lacks the editor version or keeps
+/// the `<theme>` root.
+pub const EDITOR_VERSION: &str = "2.0.8";
+pub const MODULE_VERSION: &str = "com.android.contacts:0.0.2;com.android.mms:0.0.2;com.android.settings:0.0.2;com.android.systemui:0.0.2;com.miui.home:0.0.2;com.miui.notification:0.0.2;com.miui.securitycenter:0.0.2;framework-res:0.0.2;";
+
 pub fn default_description_xml(title: &str) -> String {
     format!(
-        "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<{ROOT_NAME}>\n<title>{}</title>\n<designer></designer>\n<author></author>\n<version>1.0</version>\n<uiVersion>17</uiVersion>\n<miuiAdapterVersion>3.3</miuiAdapterVersion>\n<description></description>\n</{ROOT_NAME}>\n",
+        "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<{ROOT_NAME}>\n<title>{}</title>\n<designer></designer>\n<author></author>\n<version>1.0</version>\n<uiVersion>17</uiVersion>\n<editorVersion>{EDITOR_VERSION}</editorVersion>\n<resourceType>theme</resourceType>\n<moduleVersion>{MODULE_VERSION}</moduleVersion>\n<miuiAdapterVersion>3.3</miuiAdapterVersion>\n<description></description>\n</{ROOT_NAME}>\n",
         escape(title)
     )
+}
+
+/// Renames the root element, keeping everything else byte for byte.
+pub fn set_root(xml: &str, root: &str) -> AppResult<String> {
+    if !is_known_root(root) {
+        return Err(AppError::invalid(format!("`{root}` is not a theme details root.")));
+    }
+    check_well_formed(xml).map_err(|e| AppError::invalid(format!("description.xml is not valid XML: {e}")))?;
+    let (body, had_bom) = strip_bom(xml);
+    let mut reader = Reader::from_str(body);
+    let mut depth = 0usize;
+    // Byte offsets of the old name in the start tag and, unless it is `<root/>`, the end tag.
+    let mut start: Option<usize> = None;
+    let mut end: Option<usize> = None;
+    let mut old = String::new();
+    loop {
+        let from = reader.buffer_position() as usize;
+        match reader.read_event().map_err(|e| AppError::invalid(e.to_string()))? {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    old = name_of(&tag);
+                    start = Some(from + 1);
+                }
+                depth += 1;
+            }
+            Event::Empty(tag) if depth == 0 => {
+                old = name_of(&tag);
+                start = Some(from + 1);
+                break;
+            }
+            Event::End(_) => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(from + 2);
+                    break;
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let Some(start) = start else {
+        return Err(AppError::invalid("description.xml has no root element."));
+    };
+    if old == root {
+        return Ok(xml.to_string());
+    }
+    let mut out = body.to_string();
+    if let Some(end) = end {
+        out.replace_range(end..end + old.len(), root);
+    }
+    out.replace_range(start..start + old.len(), root);
+    if had_bom {
+        out.insert(0, '\u{feff}');
+    }
+    check_well_formed(&out).map_err(|e| AppError::new("xml", format!("Internal error rewriting XML: {e}")))?;
+    Ok(out)
 }
 
 pub fn default_plugin_config_xml() -> String {
@@ -935,6 +998,26 @@ mod tests {
         assert!(check_well_formed("<a/><b/>").is_err());
         assert!(check_well_formed("<a>").is_err());
         assert!(check_well_formed("\u{feff}<a/>").is_ok());
+    }
+
+    #[test]
+    fn renames_the_root_only() {
+        let out = set_root(EDITOR, ROOT_NAME).unwrap();
+        assert_eq!(out, EDITOR.replacen("<theme>", "<MIUI-Theme>", 1).replacen("</theme>", "</MIUI-Theme>", 1));
+        assert_eq!(parse(Some(&out)).root, ROOT_NAME);
+        assert_eq!(set_root(&out, ROOT_NAME).unwrap(), out);
+        assert_eq!(set_root(&out, ROOT_NAME_CURRENT).unwrap(), EDITOR);
+        assert_eq!(set_root("\u{feff}<theme/>", ROOT_NAME).unwrap(), "\u{feff}<MIUI-Theme/>");
+        assert!(set_root(EDITOR, "resources").is_err());
+    }
+
+    #[test]
+    fn default_reads_as_hyperos_3() {
+        let view = parse(Some(&default_description_xml("T")));
+        assert_eq!(view.root, ROOT_NAME);
+        assert_eq!(value(&view, "uiVersion").as_deref(), Some("17"));
+        assert_eq!(value(&view, "editorVersion").as_deref(), Some(EDITOR_VERSION));
+        assert_eq!(value(&view, "moduleVersion").as_deref(), Some(MODULE_VERSION));
     }
 
     #[test]

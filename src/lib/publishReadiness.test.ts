@@ -19,9 +19,9 @@ const good: ReadinessInput = {
   hasDetails: true,
   own: { title: 'Night Garden', version: '1.0' },
   page: { productName: 'Night Garden', versionName: '1.0', designerName: 'Ann', authorName: 'Ann', description: 'Lanterns.', changeLog: '' },
-  chosen: { tags: ['Dark'], station: 'V17', video: false, proof: { own: false, files: [psd], gone: [], notes: '' } },
+  chosen: { tags: ['Dark'], video: false, proof: { own: false, files: [psd], gone: [], notes: '' } },
   updateOf: null,
-  sameName: null,
+  existing: null,
   moving: false,
   stale: [],
   borrowed: { files: 0, sources: [], previews: 0 },
@@ -45,12 +45,11 @@ describe('publish readiness', () => {
     expect(check.why).toContain('name (19 of 18 characters)');
     expect(open({ chosen: { ...good.chosen!, tags: [] } })).toEqual(['bad tags']);
     expect(open({ chosen: { ...good.chosen!, tags: ['a;b'] } })).toEqual(['bad tags']);
-    expect(open({ sameName: 'Night Garden' })).toEqual(['bad same-name']);
     expect(open({ files: [], validation: { errors: 2, warnings: 0 }, hasDetails: false })).toEqual(['bad details', 'bad parts', 'bad files', 'warn previews']);
   });
 
   it('never scores a theme with a stopper as nearly done', () => {
-    const v = verdict(run({ sameName: 'Night Garden' }));
+    const v = verdict(run({ existing: { name: 'Night Garden', updatable: false, separate: false } }));
     expect(v.score).toBeLessThan(60);
     expect(v.text).toBe('1 thing to fix first');
     const soft = verdict(run({ stale: ['Icons'] }));
@@ -81,17 +80,26 @@ describe('publish readiness', () => {
   });
 
   it('compares the store page with the theme', () => {
-    expect(open({ own: { title: 'Night Garden', version: '0.9' } })).toEqual(['warn same-details']);
     // The store takes 18 characters; a longer name cut there is the same name.
     expect(open({ own: { title: 'Blue Girl and Pink Flowers', version: '1.0' }, page: { ...good.page, productName: 'Blue Girl and Pink' } })).toEqual([]);
-    expect(open({ declared: 'V15' })).toEqual(['warn target']);
     expect(open({ declared: null })).toEqual(['warn target']);
   });
 
-  it('stops a HyperOS 3 theme the station would refuse', () => {
-    const [check] = run({ targetGaps: ['the <MIUI-Theme> root', 'editor version 2.0.8'] }).filter((c) => c.id === 'target');
-    expect(check).toMatchObject({ state: 'bad', fix: { to: 'fix-target' } });
-    expect(check.why).toContain('the <MIUI-Theme> root and editor version 2.0.8');
+  it('asks for nothing the app does itself when the theme is sent', () => {
+    const change = { targetGaps: ['the <MIUI-Theme> root', 'editor version 2.0.8'], own: { title: 'Old name', version: '0.9' } };
+    expect(open(change)).toEqual([]);
+    expect(run(change).flatMap((c) => c.auto ?? [])).toEqual([
+      'fills in the technical details HyperOS 3 themes need',
+      'gives the theme itself the name “Night Garden” and version 1.0',
+    ]);
+    expect(run({}).flatMap((c) => c.auto ?? [])).toEqual([]);
+  });
+
+  it('knows a theme that is in the store already', () => {
+    const existing = { name: 'Night Garden', updatable: true, separate: false };
+    expect(open({ existing })).toEqual([]);
+    expect(open({ existing: { ...existing, updatable: false } })).toEqual(['bad same-name']);
+    expect(open({ existing: { ...existing, separate: true } })).toEqual(['bad same-name']);
   });
 
   it('judges the proof the way reviewers do', () => {

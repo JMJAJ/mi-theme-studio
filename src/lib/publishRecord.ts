@@ -42,6 +42,8 @@ export interface PublishDraft {
   workingFiles: ProofWorkingFiles;
   aiText: string;
   process: string;
+  /** A theme of its own, although the store has one it could be a new version of. */
+  separate?: boolean;
   /** Form values that were filled in from the theme, not typed. */
   auto?: Partial<PublishDraft['form']>;
 }
@@ -225,6 +227,26 @@ export function reasonTarget(text: string): ReasonTarget | null {
   if (/wallpaper/.test(t)) return 'wallpapers';
   if (/\b(name|title|description|tags?|keywords?|version|introduction|change ?log)\b/.test(t)) return 'details';
   return null;
+}
+
+// ---------- versions ----------
+
+/** The version after this one: 1.0 → 1.1, 1.9 → 2.0, 1.2.9 → 1.3.0. */
+export function nextVersion(version: string): string {
+  const v = version.trim();
+  if (!v) return '1.0';
+  if (!/^\d+(\.\d+)*$/.test(v)) return /\d$/.test(v) ? v.replace(/\d+$/, (n) => String(Number(n) + 1)) : `${v} 2`;
+  const parts = v.split('.').map(Number);
+  if (parts.length === 1) return `${v}.1`;
+  // 1.10 can read as 1.1, so a nine carries over.
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (i === 0 || parts[i] !== 9) {
+      parts[i] += 1;
+      break;
+    }
+    parts[i] = 0;
+  }
+  return parts.join('.');
 }
 
 // ---------- what changed ----------

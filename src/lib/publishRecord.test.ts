@@ -6,6 +6,7 @@ import {
   findRecord,
   linkRecord,
   newRecord,
+  nextVersion,
   noteAnswer,
   noteSent,
   reasonTarget,
@@ -144,5 +145,11 @@ describe('what changed', () => {
   it('calls previews old only for parts they show', () => {
     expect(staleParts(before, now)).toEqual(['icons', 'com.android.mms']);
     expect(staleParts(before, [...before.slice(0, 2), print('boot', 1, 'other')])).toEqual([]);
+  });
+});
+
+describe('version numbers', () => {
+  it('counts on from the one in the store', () => {
+    expect(['1.0', '1.9', '1.2.9', '9.9', '1.10', '3', 'v2', ' 1.4 ', '', '1.0 beta'].map(nextVersion)).toEqual(['1.1', '2.0', '1.3.0', '10.0', '1.11', '3.1', 'v3', '1.5', '1.0', '1.0 beta 2']);
   });
 });

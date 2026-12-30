@@ -129,10 +129,12 @@ Rooted phones apply every part, whatever the Theme Manager version. If you test 
 
 ### Publish to Xiaomi Themes
 
-- **Ready to publish?** A score with everything that is still open before you send a theme: broken files, missing or outdated preview pictures, leftover working files, parts phones may not know, store details that are missing or too long, a name you already used, and what the proof of copyright lacks. Each point has a button that leads to the fix. It counts what the app can check; Xiaomi's reviewers decide.
+- **One list of what is left to do**: Check & export opens with whether the theme is ready, with a score, and lists everything that is still open once, first what has to be fixed and then what is worth a look: broken files, missing or outdated preview pictures, leftover working files, parts phones may not know, store details that are missing or too long, what is new in an update, and what the proof of copyright lacks. Each point has a button that leads to the fix. It counts what the app can check; Xiaomi's reviewers decide.
 - **Proof of copyright you can look through**: every file you add is marked with how many layers it has, you can search and tick them, and *What will be sent* lists the whole ZIP and the declaration before it goes out.
 - **Notes that stay with the theme**: store details, tags, proof files and the reasons of a rejected review are kept on this computer, also after a restart. Reasons can be ticked off one by one, or typed in if you published on the website.
-- **New versions**: the change log can be started from the parts that differ from the version you sent last, or from an older `.mtz`.
+- **New versions without the setup**: press Publish and the app sees that the theme is already in your store, picks the next version number, reuses your store details and opens on the first step that still needs you. It suggests what's new from the parts that differ from the version you sent last, or from an older `.mtz`. If it is a different theme with the same name, one button says so.
+- **Technical details filled in for you**: when you send a theme, the app adds what HyperOS 3 themes need and keeps the name, version and system in the theme the same as in the store. It lists these changes before you send.
+- **Refusals in plain words**: when Xiaomi refuses an upload, the app says what is wrong and links to the place to fix it. Xiaomi's own text is one click away.
 - Everything except sending can be done without signing in.
 
 Checks are structural. A clean report does not guarantee that a package installs on a particular device.

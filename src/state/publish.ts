@@ -17,13 +17,14 @@ import {
   type ProofWorkingFiles,
 } from '../lib/api';
 import type { ProjectSnapshot } from '../lib/types';
-import { changedParts, changeLogFrom, noteSent, sameName, type PublishDraft, type Who } from '../lib/publishRecord';
+import { changedParts, changeLogFrom, nextVersion, noteSent, sameName, type PublishDraft, type Who } from '../lib/publishRecord';
+import { detailsDiffer } from '../lib/publishReadiness';
 import { partName } from '../lib/partNames';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { formatBytes, plural } from '../lib/format';
-import { metaField, targetChanges, targetOf, type ThemeTarget } from '../lib/themeTarget';
-import { applyAllDrafts, goTo, updateMetadata } from './actions';
+import { metaField, older, targetChanges, targetGaps, targetOf, type ThemeTarget } from '../lib/themeTarget';
+import { applyAllDrafts, goTo, runValidation, updateMetadata } from './actions';
 import { changeRecord, currentRecord, noteStation, recordOf, wantsReasons, whoIs } from './publishNotes';
 import { toast, useStore } from './store';
 
@@ -75,6 +76,10 @@ interface PublishState {
   projectId: string | null;
   /** Set when publishing a new version of an existing theme. */
   updateOf: UpdateTarget | null;
+  /** The designer said this is a theme of its own, not a new version of the one in the store. */
+  separate: boolean;
+  /** Working out what is known before the first step is shown. */
+  opening: boolean;
   step: PublishStep;
   signingIn: boolean;
   miuiVersion: 'V12' | 'V15' | 'V17';
@@ -126,6 +131,8 @@ const initial = (): Omit<PublishState, 'signingIn' | 'tagGroups'> => ({
   active: false,
   projectId: null,
   updateOf: null,
+  separate: false,
+  opening: false,
   step: 'account',
   miuiVersion: 'V15',
   form: { ...EMPTY_FORM },
@@ -164,6 +171,7 @@ export const projectId = (p: ProjectSnapshot | null) => (p ? `${p.sourcePath ?? 
 // ----- choices kept with the theme --------------------------------------------------
 
 const draftOf = (s: PublishState): PublishDraft => ({
+  separate: s.separate,
   form: s.form,
   auto: s.auto,
   tags: s.tags,
@@ -315,17 +323,26 @@ async function prefill() {
 /** Makes description.xml declare `target` the way Xiaomi's editor writes it. */
 export async function makeFor(target: ThemeTarget) {
   const meta = await api.metadataGet().catch(() => null);
-  const { fields, root } = targetChanges(target, meta);
-  const ok = await updateMetadata(fields, `Make for ${target.label}`, undefined, root);
-  if (ok && !get().updateOf) set({ miuiVersion: target.station });
+  const { fields, localized, root } = targetChanges(target, meta);
+  const ok = await updateMetadata(fields, `Make for ${target.label}`, localized, root);
+  if (ok) sendAs(target.station);
   return ok;
 }
 
-/** A new theme goes to the station as the system its description.xml declares. */
+/**
+ * Sends the package as `station`. The station refuses a package whose uiVersion is not
+ * the system chosen, for new versions too, so this follows the theme. Only a theme still
+ * listed for MIUI 12 keeps that.
+ */
+function sendAs(station: ThemeTarget['station']) {
+  if (get().miuiVersion !== 'V12') set({ miuiVersion: station });
+}
+
+/** The theme goes to the station as the system its description.xml declares. */
 async function prefillTarget(id: string | null) {
   try {
     const target = targetOf(await api.metadataGet());
-    if (target && get().projectId === id && !get().updateOf) set({ miuiVersion: target.station });
+    if (target && get().projectId === id) sendAs(target.station);
   } catch {
     // Keep the default; the wizard still lets you choose.
   }
@@ -340,17 +357,13 @@ export async function refreshProofInfo() {
 }
 
 /**
- * Starts (or resumes) publishing the open project, as a new theme or as a new version of
- * `update`. What was chosen last time for this theme comes back.
+ * Sets the publish steps up for the open project, as a new theme or as a new version of
+ * `update`. What was chosen last time for this theme comes back. Done when the form is
+ * filled in and the files of the proof were looked at.
  */
-export function startPublishing(update?: DesignerProductDetail, step?: PublishStep) {
-  const project = useStore.getState().project;
-  if (!project) return;
-  if (get().running) {
-    goTo('check');
-    return;
-  }
+async function begin(project: ProjectSnapshot, update?: DesignerProductDetail, separate = false) {
   const id = projectId(project);
+  const loads: Promise<unknown>[] = [];
   if (update) noteStation(update, update.versionName ?? undefined, refusalReasons(update.refusalReason));
   const target: UpdateTarget | null = update
     ? {
@@ -360,17 +373,20 @@ export function startPublishing(update?: DesignerProductDetail, step?: PublishSt
         live: !!update.productStatus,
         refusal: update.auditState === 'REJECTED' ? refusalReasons(update.refusalReason) : [],
       }
-    : get().projectId === id ? get().updateOf : null;
+    : get().projectId === id && !separate ? get().updateOf : null;
   if (get().projectId !== id || get().updateOf?.productId !== target?.productId) {
     storeDraft();
+    // The station still has the video uploaded a moment ago.
+    const gifUrl = get().projectId === id ? get().gifUrl : null;
     const draft = (update ? recordOf({ ...whoIs(project), productId: update.productId }) : currentRecord())?.draft ?? null;
-    set({ ...initial(), projectId: id, updateOf: target });
+    set({ ...initial(), active: get().active, opening: get().opening, step: get().projectId === id ? get().step : 'account', projectId: id, updateOf: target, gifUrl });
     if (draft && !update) set({ ...draft, auto: draft.auto ?? {} });
     else if (draft) set({ ...proofPart(draft), form: { ...EMPTY_FORM, versionName: draft.form.versionName, changeLog: draft.form.changeLog, talkToUs: draft.form.talkToUs }, auto: { versionName: draft.auto?.versionName } });
-    if (draft) void rescanExtras(draft.extraFiles);
-    if (!target && !draft) void prefillTarget(id);
+    if (draft) loads.push(rescanExtras(draft.extraFiles));
+    if (!update) loads.push(prefillTarget(id));
     if (update) {
-      // Start from what is on the station; the version and change log are new.
+      // Start from what is on the station; the version and change log are new. The
+      // system then follows the theme, which may have moved on to a newer one.
       const mv = update.auditMiuiVersion;
       set((s) => ({
         miuiVersion: mv === 'V12' || mv === 'V17' ? mv : 'V15',
@@ -383,14 +399,98 @@ export function startPublishing(update?: DesignerProductDetail, step?: PublishSt
           description: update.description ?? '',
         },
       }));
+      loads.push(prefillTarget(id));
     }
   }
+  if (separate) set({ separate });
+  loads.push(prefill());
+  await Promise.all(loads);
+}
+
+/** The station can be slow; what it says is worth waiting for, but not forever. */
+const PATIENCE = 8000;
+const within = (work: Promise<unknown>) => Promise.race([work, new Promise((done) => setTimeout(done, PATIENCE))]);
+
+let opened = 0;
+/**
+ * Fills in everything that is known (the theme's entry in the store, the next version
+ * number, what changed) and shows the first step that still needs the designer.
+ */
+async function open(project: ProjectSnapshot, ready: Promise<unknown>) {
+  const id = projectId(project);
+  const turn = ++opened;
+  // Once the steps are shown, nothing moves under the designer's hands any more.
+  const current = () => turn === opened && get().opening && get().projectId === id && !get().running;
+  set({ opening: true });
+  try {
+    if (!useStore.getState().validation) void runValidation(true);
+    await within(Promise.all([ready, loadTags(), usePublished.getState().loaded ? null : refreshPublished()]));
+    if (current()) await within(adoptExisting(project, current).catch(() => undefined));
+    if (!current()) return;
+    freshVersion();
+    if (get().updateOf?.live && !get().form.changeLog.trim() && currentRecord()?.sent) await within(suggestChangeLog('sent', true));
+    if (current() && useStore.getState().designer?.signedIn) set({ step: firstOpenStep() });
+  } finally {
+    if (turn === opened) set({ opening: false });
+  }
+}
+
+/**
+ * Starts (or resumes) publishing the open project: as a new version of `update`, or of
+ * the theme's own entry in the store when it has one. Opens on `step`, else on the first
+ * one that needs something.
+ */
+export function startPublishing(update?: DesignerProductDetail, step?: PublishStep) {
+  const project = useStore.getState().project;
+  if (!project) return;
+  goTo('check');
+  if (get().running) return;
   const signedIn = !!useStore.getState().designer?.signedIn;
-  set((s) => ({ active: true, step: step ?? (s.step === 'done' ? 'details' : signedIn && s.step === 'account' ? 'details' : s.step) }));
-  void prefill();
+  const ready = begin(project, update);
+  set((s) => ({ active: true, step: step === 'submit' && !signedIn ? 'account' : (step ?? (s.step === 'done' ? 'details' : signedIn && s.step === 'account' ? 'details' : s.step)) }));
+  if (!step) return void open(project, ready);
+  opened++;
+  set({ opening: false });
   void loadTags();
   if (!usePublished.getState().loaded) void refreshPublished();
-  goTo('check');
+}
+
+/** The open theme's entry in the store, unless this publish is about it already. */
+function storeEntry(): DesignerProductRow | undefined {
+  const s = get();
+  return s.updateOf ? undefined : existingEntry(usePublished.getState().rows, currentRecord()?.productId, s.form.productName);
+}
+
+/**
+ * A theme that is in the store already goes up as a new version of itself: a second one
+ * with the same name is usually rejected. Gives back whether it does now.
+ */
+async function adoptExisting(project: ProjectSnapshot, wanted: () => boolean = () => true): Promise<boolean> {
+  const entry = storeEntry();
+  if (!entry || get().separate || !canUpdate(entry)) return false;
+  const detail = await api.designerProduct(entry.productId);
+  if (!wanted()) return false;
+  await begin(project, detail);
+  freshVersion();
+  return true;
+}
+
+/** The theme is one of its own after all. It then needs a name of its own. */
+export async function publishSeparately() {
+  const project = useStore.getState().project;
+  if (!project || get().running) return;
+  opened++;
+  set({ step: 'details', opening: false });
+  await begin(project, undefined, true);
+}
+
+/** A new version needs a higher number than the one in the store; the theme often still has the old one. */
+function freshVersion() {
+  const { updateOf, form, auto } = get();
+  if (!updateOf?.live || !updateOf.versionName) return;
+  const [typed, store] = [form.versionName.trim(), updateOf.versionName.trim()];
+  const follows = !typed || typed === auto.versionName;
+  if (typed === store || (follows && (!typed || older(typed, store)))) updateForm({ versionName: nextVersion(store) });
 }
 
 /** Back to Check & export; the publish stays where it was. */
@@ -404,7 +504,7 @@ export function cancelPublishing() {
 
 /** Forgets what was chosen for this theme and starts from its details again. */
 export function startOver() {
-  const { updateOf, projectId: id, step, proofInfo } = get();
+  const { updateOf, separate, projectId: id, step, proofInfo, miuiVersion: miuiVersionBefore } = get();
   clearTimeout(timer);
   waiting = null;
   changeRecord({ ...whoIs(useStore.getState().project), productId: updateOf?.productId }, (r) => (r.draft ? { ...r, draft: null } : r));
@@ -413,22 +513,28 @@ export function startOver() {
     active: true,
     projectId: id,
     updateOf,
+    separate,
     step,
     proofInfo,
     ...(proofInfo && fillForm({ ...EMPTY_FORM }, {}, detailsFrom(proofInfo, useStore.getState().designer?.nickname ?? ''))),
   });
-  if (!updateOf) void prefillTarget(id);
-  void prefill();
+  if (updateOf) set({ miuiVersion: miuiVersionBefore });
+  freshVersion();
+  void prefillTarget(id);
+  void prefill().then(freshVersion);
 }
 
 export function setStep(step: PublishStep) {
   set({ step });
 }
 
-/** Where to go on after signing in: what was prepared signed out is not gone through again. */
+/** Store details that belong to every theme; what a new version adds is asked for on the last step. */
+export const pageProblems = (s: Pick<PublishState, 'form' | 'tags'>) => detailProblems({ form: s.form, tags: s.tags });
+
+/** The first step that still needs something: what is done or known is not gone through again. */
 function firstOpenStep(): PublishStep {
   const s = get();
-  if (detailProblems(s).length) return 'details';
+  if (pageProblems(s).length) return 'details';
   return ticked(s).length ? 'submit' : 'proof';
 }
 
@@ -436,9 +542,15 @@ function firstOpenStep(): PublishStep {
 export function onDesignerSession(signedIn: boolean) {
   set({ signingIn: false });
   if (signedIn) {
-    if (get().active && get().step === 'account') set({ step: firstOpenStep() });
-    void loadTags();
-    void refreshPublished();
+    const project = useStore.getState().project;
+    if (project && get().active && get().step === 'account' && get().projectId === projectId(project)) {
+      usePublished.setState({ loaded: false });
+      void open(project, Promise.resolve());
+    }
+    else {
+      void loadTags();
+      void refreshPublished();
+    }
   } else {
     usePublished.setState({ rows: [], loaded: false, error: null });
     // Details and proof can be prepared signed out; sending cannot.
@@ -583,7 +695,7 @@ export async function loadOutline() {
  * Writes a change log to start from: what differs between the open theme and the version
  * last sent from here, or the .mtz of an earlier version.
  */
-export async function suggestChangeLog(from: 'sent' | 'file') {
+export async function suggestChangeLog(from: 'sent' | 'file', quiet = false) {
   let path: string | undefined;
   if (from === 'file') {
     const picked = await openDialog({ title: 'The version people have now', multiple: false, filters: [{ name: 'MIUI theme package', extensions: ['mtz', 'zip'] }] });
@@ -596,29 +708,41 @@ export async function suggestChangeLog(from: 'sent' | 'file') {
     const [was, now] = await Promise.all([path ? api.themePrints(path) : before!, api.themePrints()]);
     const text = changeLogFrom(changedParts(was, now), partName);
     if (!text) {
-      toast('info', 'No part of the theme differs from that version.');
+      if (!quiet) toast('info', 'No part of the theme differs from that version.');
       return;
     }
     const written = get().form.changeLog.trim();
     if (!written.includes(text)) updateForm({ changeLog: written ? `${written}\n${text}` : text });
   } catch (e) {
-    toast('error', `Compare versions: ${errorMessage(e)}`);
+    if (!quiet) toast('error', `Compare versions: ${errorMessage(e)}`);
   }
 }
 
-/** Makes the theme's own name and version say what the store page says. */
-export async function copyDetails() {
+/**
+ * Does to the theme what the station insists on, so nobody has to know about it: the
+ * details its system needs, and the name and version of the store page. Each can be
+ * undone like any other edit. False when the theme could not be changed.
+ */
+async function prepareTheme(): Promise<boolean> {
+  let meta = await api.metadataGet().catch(() => null);
+  if (!meta?.exists) return true;
+  const target = targetOf(meta);
+  if (target && targetGaps(meta).length) {
+    if (!(await makeFor(target))) return false;
+    meta = await api.metadataGet().catch(() => meta);
+  }
+  if (target) sendAs(target.station);
+
   const { productName, versionName } = get().form;
-  const view = await api.metadataGet().catch(() => null);
-  if (!view?.exists) return;
-  const info = get().proofInfo;
+  const differ = detailsDiffer({ title: metaField(meta, 'title') ?? '', version: metaField(meta, 'version') ?? '' }, { productName, versionName });
   const fields = [];
-  // A longer name that was only cut for the store stays.
-  const cut = info && info.title.trim().length > 18 && info.title.trim().startsWith(productName.trim());
-  if (productName.trim() && !cut) fields.push({ name: 'title', value: productName.trim() });
-  if (versionName.trim() && metaField(view, 'version') !== versionName.trim()) fields.push({ name: 'version', value: versionName.trim() });
-  const english = view.localized.filter((t) => t.field === 'title' && /^en/i.test(t.locale)).map((t) => ({ ...t, value: productName.trim() }));
-  if (fields.length && (await updateMetadata(fields, 'Copy the store details', fields.some((f) => f.name === 'title') ? english : []))) await refreshProofInfo();
+  if (differ.title) fields.push({ name: 'title', value: productName.trim() });
+  if (differ.version) fields.push({ name: 'version', value: versionName.trim() });
+  if (!fields.length) return true;
+  const english = (meta?.localized ?? []).filter((t) => t.field === 'title' && /^en/i.test(t.locale)).map((t) => ({ ...t, value: productName.trim() }));
+  if (!(await updateMetadata(fields, 'Copy the store details', differ.title ? english : []))) return false;
+  await refreshProofInfo();
+  return true;
 }
 
 /** Saves the designer's own proof (their files, untouched) where they want it. */
@@ -707,10 +831,25 @@ export async function runPublish() {
     set({ step: 'account' });
     return;
   }
+  const entry = get().separate ? undefined : storeEntry();
+  if (entry && !canUpdate(entry)) {
+    toast('warning', `“${entry.productName}” is still being reviewed. Xiaomi takes a new version once that is finished.`);
+    return;
+  }
+  if (entry) {
+    // The station was not reached when the steps were opened.
+    try {
+      const project = useStore.getState().project;
+      if (project) await adoptExisting(project);
+    } catch (e) {
+      toast('error', `Look up “${entry.productName}”: ${errorMessage(e)}`);
+      return;
+    }
+  }
   const problems = detailProblems(get());
   if (problems.length) {
     toast('warning', `Still needed: ${problems.join(', ')}.`);
-    set({ step: 'details' });
+    set({ step: pageProblems(get()).length ? 'details' : 'submit' });
     return;
   }
   if (get().ownProof && !ticked(get()).length) {
@@ -724,6 +863,7 @@ export async function runPublish() {
   try {
     // Edits still open in an editor belong to the package too.
     if (!(await applyAllDrafts())) return;
+    if (!(await prepareTheme())) throw new Error('The theme’s details could not be updated, so nothing was sent.');
     const pk = packageKey();
     if (get().audit?.key !== pk) {
       mark('package', 'running');

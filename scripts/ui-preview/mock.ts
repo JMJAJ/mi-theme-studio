@@ -55,6 +55,11 @@ const details = {
   themeManagerInstalled: true,
 };
 
+// The Design Station with the open theme in the store: ?designer=live, =review (being reviewed) or =new (not there).
+// ?refuse=1 answers the upload the way the station does when it cannot read the names.
+const designer = params.get('designer');
+const product = { productId: 'p1', productName: String(fixture.title).slice(0, 18), auditId: 'a0', auditState: designer === 'review' ? 'WAIT_AUDIT' : null, auditMiuiVersion: 'V15', productStatus: 'ONLINE', versionName: '1.0', updateTime: '2026-12-25T08:00:00.000+0000' };
+
 const inventory = new Map<string, { item: Record<string, unknown>; files: { path: string; data: number[] }[] }>();
 mockWindows('main');
 mockIPC((cmd, args) => {
@@ -68,13 +73,38 @@ mockIPC((cmd, args) => {
         .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`No such file: ${path}`))))
         .then((text) => ({ path, text, lossy: false, bom: false, rev: 0 }));
     }
+    case 'designer_status':
+      return { signedIn: !!designer, nickname: designer ? 'Preview' : null, designerType: null, registrationStatus: designer ? 'VERIFIED' : null, profilePic: null, message: null };
+    case 'designer_products':
+      return { total: 1, data: designer === 'new' ? [] : [product] };
+    case 'designer_product':
+      return { ...product, description: 'A quiet night among the lanterns.', tags: ['Dark', 'Art'], designerName: 'Preview', authorName: 'Preview' };
+    case 'designer_product_versions':
+      return [];
+    case 'designer_tags':
+      return [{ name: 'Content style', subTags: ['Cool', 'Dark', 'Retro'] }, { name: 'Design genre', subTags: ['Anime', 'Art'] }];
+    case 'designer_proof_info':
+      return { title: fixture.title, designer: 'Preview', author: 'Preview', version: '1.0', description: 'A quiet night among the lanterns.', keywords: 'dark', artworkFiles: 0, artworkBytes: 0, artwork: [], attributions: [] };
+    case 'designer_proof_scan':
+      return (args as { paths: string[] }).paths.map((path) => ({ path, rel: path.replace(/.*[\\/]/, ''), size: 48e6, root: path, source: true, layers: 24 }));
+    case 'designer_proof_outline':
+      return { entries: [], bytes: 0, declaration: null };
+    case 'designer_upload_package':
+      if (params.get('refuse')) throw { code: 'designer_http', message: 'The Design Station refused the request: Content name is required as part of the description.xml.; Designer information is required as part of the description.xml.; Creator information is required as part of the description.xml.' };
+      return { auditId: 'a1', productName: '', designerName: '', authorName: '', versionName: '', miuiVersion: '', description: '', fileSize: 0 };
+    case 'designer_proof_build':
+      return { path: 'C:/proof.zip', bytes: 1000, files: 1 };
+    case 'designer_upload_copyright':
+      return { fileId: 'f', filename: 'proof.zip' };
+    case 'theme_prints':
+      return [];
     case 'file_write_text':
       (globalThis as { __lastWrite?: unknown }).__lastWrite = args;
       return fixture;
     case 'project_snapshot':
       return withProject ? fixture : null;
     case 'metadata_get':
-      return metadata;
+      return { localized: ['title', 'designer', 'author'].map((field) => ({ field, locale: 'en_US', value: field === 'title' ? fixture.title : 'Preview' })), ...metadata };
     case 'metadata_update':
     case 'files_delete':
       return fixture;

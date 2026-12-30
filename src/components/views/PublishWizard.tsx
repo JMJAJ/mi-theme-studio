@@ -1,6 +1,6 @@
 // Publish to Xiaomi Themes, one step at a time. Details come from the theme, the proof of
 // copyright is put together automatically, and Submit does every upload in one go.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import {
@@ -21,18 +21,22 @@ import {
   LogIn,
   PartyPopper,
   Plus,
+  Save,
   Send,
   X,
 } from 'lucide-react';
 import { formatBytes, plural } from '../../lib/format';
 import * as A from '../../state/actions';
+import { runCommand } from '../../state/commands';
 import { useStore } from '../../state/store';
 import {
   PUBLISH_STEPS,
   TASKS,
   exportProof,
   cancelPublishing,
-  detailProblems,
+  pageProblems,
+  publishSeparately,
+  makeFor,
   existingEntry,
   loadOutline,
   proofKey,
@@ -59,10 +63,12 @@ import {
   type PublishStep,
 } from '../../state/publish';
 import { useRecord } from '../../state/publishNotes';
-import { useReadiness } from '../../state/readiness';
+import { runFix, useReadiness } from '../../state/readiness';
 import { ProofTree, proofTag } from './ProofTree';
 import { ProofChecks, ReadinessStrip, ReviewNotes } from './PublishReadiness';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, type DesignerProductRow } from '../../lib/api';
+import { explainRefusal } from '../../lib/stationRefusal';
+import { THEME_TARGETS } from '../../lib/themeTarget';
 import { confirmDialog, toast } from '../../state/store';
 
 const STATION = 'https://zhuti.designer.intl.xiaomi.com/';
@@ -74,7 +80,8 @@ export function PublishWizard() {
   const order: PublishStep[] = ['account', 'details', 'proof', 'submit', 'done'];
   const at = order.indexOf(step);
   const updateOf = usePublish((s) => s.updateOf);
-  const detailsDone = usePublish((s) => !detailProblems(s).length);
+  const detailsDone = usePublish((s) => !pageProblems(s).length);
+  const opening = usePublish((s) => s.opening);
 
   return (
     <div className="view">
@@ -98,7 +105,7 @@ export function PublishWizard() {
             {step !== 'done' && (
               <button
                 className="btn"
-                disabled={running}
+                disabled={running || opening}
                 onClick={async () => {
                   const ok = await confirmDialog({
                     title: 'Start over?',
@@ -123,7 +130,7 @@ export function PublishWizard() {
               const reachable = signedIn || s.id !== 'submit';
               return (
                 <li key={s.id} className={`${current ? 'is-current' : ''} ${done ? 'is-done' : ''}`}>
-                  <button disabled={running || current || !reachable} onClick={() => setStep(s.id)} aria-current={current ? 'step' : undefined}>
+                  <button disabled={running || opening || current || !reachable} onClick={() => setStep(s.id)} aria-current={current ? 'step' : undefined}>
                     <span className="stepper-dot">{done && !current ? <Check /> : i + 1}</span>
                     {s.label}
                   </button>
@@ -133,14 +140,24 @@ export function PublishWizard() {
           </ol>
         )}
 
-        {step !== 'done' && step !== 'submit' && <ReadinessStrip />}
-        <div className="surface surface-pad publish-card">
-          {step === 'account' && <AccountStep />}
-          {step === 'details' && <DetailsStep />}
-          {step === 'proof' && <ProofStep />}
-          {step === 'submit' && <SubmitStep />}
-          {step === 'done' && <DoneStep />}
-        </div>
+        {opening ? (
+          <div className="surface surface-pad publish-card">
+            <div className="row muted" role="status">
+              <Loader2 className="spin" /> Filling in what is known about this theme…
+            </div>
+          </div>
+        ) : (
+          <>
+            {step !== 'done' && step !== 'submit' && <ReadinessStrip />}
+            <div className="surface surface-pad publish-card">
+              {step === 'account' && <AccountStep />}
+              {step === 'details' && <DetailsStep />}
+              {step === 'proof' && <ProofStep />}
+              {step === 'submit' && <SubmitStep />}
+              {step === 'done' && <DoneStep />}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -205,6 +222,113 @@ function AccountStep() {
   );
 }
 
+/** The theme's entry in the store that this publish is not about, though it could be. */
+function useStoreEntry(): DesignerProductRow | undefined {
+  const updateOf = usePublish((s) => s.updateOf);
+  const separate = usePublish((s) => s.separate);
+  const name = usePublish((s) => s.form.productName);
+  const rows = usePublished((s) => s.rows);
+  const record = useRecord();
+  return updateOf ? undefined : existingEntry(rows, separate ? null : record?.productId, name);
+}
+
+/** New version or a theme of its own: decided by the app, changed here. */
+function WhichTheme() {
+  const updateOf = usePublish((s) => s.updateOf);
+  const separate = usePublish((s) => s.separate);
+  const running = usePublish((s) => s.running);
+  const entry = useStoreEntry();
+  const other = (
+    <button className="btn btn-sm" disabled={running} onClick={() => void publishSeparately()}>
+      It’s a different theme
+    </button>
+  );
+  if (updateOf)
+    return (
+      <div className="publish-callout is-info">
+        <CircleCheck className="ok" />
+        <div className="grow">
+          {updateOf.live ? (
+            <>This goes up as a new version of <b>{updateOf.productName}</b>, which you already have in the store.</>
+          ) : (
+            <>This replaces <b>{updateOf.productName}</b>, which was turned down before.</>
+          )}
+        </div>
+        {other}
+      </div>
+    );
+  if (!entry) return null;
+  const updatable = canUpdate(entry);
+  return (
+    <div className="publish-callout is-warn">
+      <AlertTriangle />
+      <div className="grow">
+        {separate || updatable
+          ? `You already have “${entry.productName}”. A second theme with the same name is usually rejected${separate ? ', so give this one another name' : ''}.`
+          : `“${entry.productName}” is still being reviewed. Xiaomi takes a new version once that is finished.`}
+      </div>
+      {updatable ? (
+        <button
+          className="btn btn-sm"
+          onClick={async () => {
+            try {
+              startPublishing(await api.designerProduct(entry.productId));
+            } catch (e) {
+              toast('error', errorMessage(e));
+            }
+          }}
+        >
+          Make it a new version
+        </button>
+      ) : (
+        !separate && other
+      )}
+    </div>
+  );
+}
+
+/** All a new version of a theme needs from its designer. */
+function WhatsNew() {
+  const form = usePublish((s) => s.form);
+  const updateOf = usePublish((s) => s.updateOf);
+  const running = usePublish((s) => s.running);
+  const record = useRecord();
+  if (!updateOf?.live) return null;
+  return (
+    <>
+      <div className="field">
+        <label htmlFor="publish-whats-new">What’s new in this version?</label>
+        <textarea
+          id="publish-whats-new"
+          className="textarea"
+          rows={3}
+          value={form.changeLog}
+          onChange={(e) => updateForm({ changeLog: e.target.value })}
+          maxLength={1000}
+          disabled={running}
+          placeholder="New icons for…, fixed the clock on…"
+        />
+        <div className="row publish-suggest">
+          {record?.sent && (
+            <button className="btn btn-sm" disabled={running} onClick={() => void suggestChangeLog('sent')} title="Lists the parts that differ from the version last sent from this app">
+              <FileDiff /> List what changed
+            </button>
+          )}
+          <button className="btn btn-sm" disabled={running} onClick={() => void suggestChangeLog('file')} title="Lists the parts that differ from an earlier version you have as a file">
+            <FileDiff /> Compare with an older .mtz…
+          </button>
+          <span className="field-hint grow">People see this in the store. Say what they will notice.</span>
+        </div>
+      </div>
+      <div className="field">
+        <label htmlFor="publish-version">Version</label>
+        <input id="publish-version" className="input publish-version" value={form.versionName} disabled={running} onChange={(e) => updateForm({ versionName: e.target.value })} />
+        {updateOf.versionName && <span className="field-hint">In the store now: {updateOf.versionName}</span>}
+      </div>
+    </>
+  );
+}
+
 function DetailsStep() {
   const form = usePublish((s) => s.form);
   const tags = usePublish((s) => s.tags);
@@ -224,12 +348,8 @@ function DetailsStep() {
     setTags([...tags, tag]);
   };
   const updateOf = usePublish((s) => s.updateOf);
-  const published = usePublished((s) => s.rows);
   const signedIn = useStore((s) => !!s.designer?.signedIn);
-  const record = useRecord();
-  const problems = detailProblems({ form, tags, updateOf });
-  // This theme, or one of its name, is already on the station: offer to publish it as a new version.
-  const existing = !updateOf ? existingEntry(published, record?.productId, form.productName) : undefined;
+  const problems = pageProblems({ form, tags });
   const field = (key: keyof typeof form) => ({ value: form[key], onChange: (e: { target: { value: string } }) => updateForm({ [key]: e.target.value }) });
 
   return (
@@ -237,52 +357,13 @@ function DetailsStep() {
       <h2>Store details</h2>
       <p className="muted publish-lead">
         {updateOf?.live
-          ? `Taken from ${updateOf.productName} on the store; give it a new version number and say what changed.`
+          ? `Taken from ${updateOf.productName} in the store. You say what is new on the last step.`
           : updateOf
           ? `Taken from ${updateOf.productName} on the station. It has not been live yet, so the version can stay as it is and no change log is needed.`
           : 'Filled in from the theme’s details. This is what people see in the Themes app.'}
       </p>
-      {existing && (
-        <div className="publish-callout is-warn">
-          <AlertTriangle />
-          <div className="grow">
-            “{existing.productName}” is already on the station. A second theme with the same name is usually rejected.
-            {canUpdate(existing) ? ' Publish this as a new version of it instead?' : ' Its current review has to finish before it can take a new version.'}
-          </div>
-          {canUpdate(existing) && (
-            <button
-              className="btn btn-sm"
-              onClick={async () => {
-                try {
-                  startPublishing(await api.designerProduct(existing.productId));
-                } catch (e) {
-                  toast('error', errorMessage(e));
-                }
-              }}
-            >
-              Make it a new version
-            </button>
-          )}
-        </div>
-      )}
+      <WhichTheme />
       <ReviewNotes addable={false} />
-      {updateOf?.live && (
-        <div className="field">
-          <label>What’s new in this version</label>
-          <textarea className="textarea" rows={3} {...field('changeLog')} maxLength={1000} placeholder="New icons for…, fixed the clock on…" />
-          <div className="row publish-suggest">
-            {record?.sent && (
-              <button className="btn btn-sm" onClick={() => void suggestChangeLog('sent')} title="Lists the parts that differ from the version last sent from this app">
-                <FileDiff /> List what changed
-              </button>
-            )}
-            <button className="btn btn-sm" onClick={() => void suggestChangeLog('file')} title="Lists the parts that differ from an earlier version you have as a file">
-              <FileDiff /> Compare with an older .mtz…
-            </button>
-            <span className="field-hint grow">Adds the changed parts as a start. Say what people will notice.</span>
-          </div>
-        </div>
-      )}
       <div className="publish-grid">
         <div className="field">
           <label>Theme name</label>
@@ -304,7 +385,17 @@ function DetailsStep() {
         </div>
         <div className="field">
           <label>Works on</label>
-          <select className="select" value={miuiVersion} onChange={(e) => usePublish.setState({ miuiVersion: e.target.value as 'V12' | 'V15' | 'V17' })}>
+          <select
+            className="select"
+            value={miuiVersion}
+            title="The theme is changed along with it: the station refuses one made for another system"
+            onChange={(e) => {
+              const station = e.target.value as 'V12' | 'V15' | 'V17';
+              usePublish.setState({ miuiVersion: station });
+              const target = THEME_TARGETS.find((t) => t.station === station);
+              if (target) void makeFor(target);
+            }}
+          >
             {updateOf && <option value="V12">MIUI 12</option>}
             <option value="V15">Xiaomi HyperOS</option>
             <option value="V17">Xiaomi HyperOS 3</option>
@@ -691,22 +782,18 @@ function SubmitStep() {
   const started = Object.values(s.tasks).some((t) => t !== 'idle');
   const ready = useReadiness();
   const stops = ready?.verdict.bad ?? 0;
+  const entry = useStoreEntry();
+  // The button is at the end of the page, how it goes is at the top.
+  const top = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (s.running || s.taskError) top.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [s.running, s.taskError]);
+  // Done without asking, but not without saying so.
+  const auto = ready?.checks.flatMap((c) => c.auto ?? []) ?? [];
 
   return (
     <>
-      <h2>Submit</h2>
-      {!s.running && <ReadinessStrip full />}
-      <div className="publish-summary">
-        <div><span className="muted">{s.updateOf?.live ? 'New version' : s.updateOf ? 'Resubmitting' : 'Theme'}</span>{s.form.productName} {s.form.versionName}{s.updateOf?.live && s.updateOf.versionName ? ` (was ${s.updateOf.versionName})` : ''}</div>
-        {s.updateOf?.live && <div><span className="muted">What’s new</span>{s.form.changeLog}</div>}
-        <div><span className="muted">Works on</span>{s.miuiVersion === 'V17' ? 'Xiaomi HyperOS 3' : s.miuiVersion === 'V12' ? 'MIUI 12' : 'Xiaomi HyperOS'}</div>
-        <div><span className="muted">Designer</span>{s.form.designerName}{s.form.authorName !== s.form.designerName ? ` · author ${s.form.authorName}` : ''}</div>
-        <div><span className="muted">Tags</span>{s.tags.join(', ')}</div>
-        <div><span className="muted">Preview video</span>{s.gifUrl ? 'Added' : 'None'}</div>
-        <div><span className="muted">Proof</span>{s.ownProof ? `Your own: ${plural(ticked(s).length, 'file')}, sent as they are` : `Built for you${ticked(s).length ? `, with ${plural(ticked(s).length, 'file')} of yours` : ''}${artworkIncluded(s) && (s.proofInfo?.artwork.length ?? 0) > s.excludedArtwork.length ? ' + the theme’s images' : ''}${s.workingFiles === 'missing' ? ' · working files unavailable' : s.workingFiles === 'none' ? ' · no working files' : ''}${s.aiText.trim() ? ' · AI use disclosed' : ''}`}</div>
-        <div><span className="muted">Account</span>{designer?.nickname ?? '—'}</div>
-      </div>
-
+      <h2 ref={top}>Send {s.form.productName} {s.form.versionName}</h2>
       {started && (
         <ul className="publish-tasks">
           {TASKS.map((t) => {
@@ -726,10 +813,30 @@ function SubmitStep() {
       {s.running && percent !== null && percent < 100 && (
         <div className="progress"><i style={{ width: `${percent}%` }} /></div>
       )}
-      {s.taskError && (
-        <div className="publish-callout is-err">
-          <CircleX />
-          <div>{s.taskError}</div>
+      {s.taskError && <TaskError message={s.taskError} />}
+      <WhichTheme />
+      <WhatsNew />
+      {!s.running && <ReadinessStrip full />}
+      {!s.running && auto.length > 0 && (
+        <div className="publish-auto">
+          <b>When you send it, the app also:</b>
+          <ul>
+            {auto.map((text) => <li key={text}>{text}</li>)}
+          </ul>
+        </div>
+      )}
+      <div className="publish-summary">
+        <div><span className="muted">Works on</span>{s.miuiVersion === 'V17' ? 'Xiaomi HyperOS 3' : s.miuiVersion === 'V12' ? 'MIUI 12' : 'Xiaomi HyperOS'}</div>
+        <div><span className="muted">Designer</span>{s.form.designerName}{s.form.authorName !== s.form.designerName ? ` · author ${s.form.authorName}` : ''}</div>
+        <div><span className="muted">Tags</span>{s.tags.join(', ')}</div>
+        <div><span className="muted">Preview video</span>{s.gifUrl ? 'Added' : 'None'}</div>
+        <div><span className="muted">Proof</span>{s.ownProof ? `Your own: ${plural(ticked(s).length, 'file')}, sent as they are` : `Built for you${ticked(s).length ? `, with ${plural(ticked(s).length, 'file')} of yours` : ''}${artworkIncluded(s) && (s.proofInfo?.artwork.length ?? 0) > s.excludedArtwork.length ? ' + the theme’s images' : ''}${s.workingFiles === 'missing' ? ' · working files unavailable' : s.workingFiles === 'none' ? ' · no working files' : ''}${s.aiText.trim() ? ' · AI use disclosed' : ''}`}</div>
+        <div><span className="muted">Account</span>{designer?.nickname ?? '—'}</div>
+      </div>
+      {!s.running && (
+        <div className="row publish-change">
+          <button className="btn-link" onClick={() => setStep('details')}>Change store details</button>
+          <button className="btn-link" onClick={() => setStep('proof')}>Change proof of copyright</button>
         </div>
       )}
 
@@ -738,7 +845,7 @@ function SubmitStep() {
           <ArrowLeft /> Back
         </button>
         <span className="grow muted">The theme is built from the open project, so unsaved changes are included.</span>
-        <button className="btn btn-primary" onClick={() => void runPublish()} disabled={s.running}>
+        <button className="btn btn-primary" onClick={() => void runPublish()} disabled={s.running || (!!entry && !s.separate && !canUpdate(entry))}>
           {s.running ? <Loader2 className="spin" /> : <Send />} {s.running ? 'Publishing…' : s.taskError ? 'Try again' : stops ? 'Submit anyway' : 'Submit for review'}
         </button>
       </div>
@@ -746,8 +853,36 @@ function SubmitStep() {
   );
 }
 
+/** What went wrong, in plain words where the app knows them, with what Xiaomi wrote kept at hand. */
+function TaskError({ message }: { message: string }) {
+  const known = explainRefusal(message);
+  return (
+    <div className="publish-callout is-err">
+      <CircleX />
+      <div className="grow">
+        {known.map((r) => (
+          <div key={r.text} className="publish-refusal">
+            <b>{r.text}</b> {r.help}{' '}
+            <button className="btn-link" onClick={() => runFix(r.to)}>{r.to === 'target' ? 'Made for' : 'Theme details'}</button>
+          </div>
+        ))}
+        {known.length ? (
+          <details>
+            <summary>What Xiaomi wrote</summary>
+            {message}
+          </details>
+        ) : (
+          message
+        )}
+      </div>
+    </div>
+  );
+}
+
 function DoneStep() {
   const name = usePublish((s) => s.form.productName);
+  // Getting it ready may have changed the theme's own details.
+  const dirty = useStore((s) => !!s.project?.dirty);
   return (
     <div className="publish-signin">
       <PartyPopper className="publish-signin-icon ok" />
@@ -758,6 +893,11 @@ function DoneStep() {
       </p>
       <div className="row">
         <button className="btn" onClick={() => void openUrl(STATION)}><ExternalLink /> Open Design Station</button>
+        {dirty && (
+          <button className="btn" onClick={() => runCommand('file.save')} title="Keeps what was sent, the new version number included, in your .mtz">
+            <Save /> Save the theme
+          </button>
+        )}
         <button className="btn btn-primary" onClick={cancelPublishing}>Done</button>
       </div>
     </div>

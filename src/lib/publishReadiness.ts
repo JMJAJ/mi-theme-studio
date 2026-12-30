@@ -12,7 +12,6 @@ export type FixTo =
   | 'details'
   | 'create-details'
   | 'target'
-  | 'fix-target'
   | 'parts'
   | 'validate'
   | 'problems'
@@ -22,7 +21,7 @@ export type FixTo =
   | 'leftovers'
   | 'store-page'
   | 'proof'
-  | 'copy-details'
+  | 'whats-new'
   | 'reasons'
   | 'sign-in';
 
@@ -35,6 +34,8 @@ export interface Check {
   /** How much it counts towards the score; 0 is shown only. */
   weight: number;
   fix?: { label: string; to: FixTo };
+  /** Nothing to do: the app does this when the theme is sent. Follows “When you send, the app”. */
+  auto?: string;
 }
 
 export interface ReadinessInput {
@@ -54,7 +55,6 @@ export interface ReadinessInput {
   /** null before publishing was started: there is nothing chosen to check yet. */
   chosen: {
     tags: string[];
-    station: 'V12' | 'V15' | 'V17';
     video: boolean;
     proof: {
       own: boolean;
@@ -67,8 +67,8 @@ export interface ReadinessInput {
     };
   } | null;
   updateOf: { productName: string; versionName: string; live: boolean } | null;
-  /** The designer already has a theme of this name in the store. */
-  sameName: string | null;
+  /** The designer already has this theme, or one of its name, in the store. */
+  existing: { name: string; updatable: boolean; separate: boolean } | null;
   /** The lock screen or a clock is animated. */
   moving: boolean;
   /** Parts that changed since the previews were drawn, by name. */
@@ -112,6 +112,16 @@ export function readiness(input: ReadinessInput): Check[] {
   return [...themeChecks(input), ...pageChecks(input), ...proofChecks(input)];
 }
 
+/** Which of the theme's own name and version differ from the store page's. A name cut to the store's 18 characters is still the same name. */
+export function detailsDiffer(own: { title: string; version: string }, page: { productName: string; versionName: string }) {
+  const [title, name] = [own.title.trim(), page.productName.trim()];
+  const version = page.versionName.trim();
+  return {
+    title: !!name && title !== name && !([...title].length > LIMITS.name && title.startsWith(name)),
+    version: !!version && own.version.trim() !== version,
+  };
+}
+
 function themeChecks({ files, validation: v, declared, chosen, ...input }: ReadinessInput): Check[] {
   const out: Check[] = [];
   const add = (id: string, weight: number, state: CheckState, title: string, why: string, fix?: Check['fix']) => out.push({ id, group: 'theme', state, title, why, weight, fix });
@@ -139,16 +149,15 @@ function themeChecks({ files, validation: v, declared, chosen, ...input }: Readi
   else add('files', 3, 'ok', v.warnings ? `No errors, ${plural(v.warnings, 'warning')}` : 'No broken files found', 'XML, picture headers and the files layouts point at were checked.');
 
   if (declared && input.targetGaps.length)
-    add(
-      'target',
-      3,
-      'bad',
-      `Says ${SYSTEM[declared]} but is not written like a ${SYSTEM[declared]} theme`,
-      `It lacks ${gapsInWords(input.targetGaps)}. Xiaomi’s editor writes them, and the station refuses ${SYSTEM[declared]} uploads without them.`,
-      { label: 'Add them', to: 'fix-target' },
-    );
-  else if (chosen && declared && chosen.station !== declared && chosen.station !== 'V12')
-    add('target', 2, 'warn', `Made for ${SYSTEM[declared]}, sent as ${SYSTEM[chosen.station]}`, 'The system chosen for the store and the one in the theme’s details should be the same.', { label: 'Store details', to: 'store-page' });
+    out.push({
+      id: 'target',
+      group: 'theme',
+      state: 'ok',
+      weight: 2,
+      title: `Made for ${SYSTEM[declared]}`,
+      why: `Its details still lack ${gapsInWords(input.targetGaps)}. That is added when you send it.`,
+      auto: `fills in the technical details ${SYSTEM[declared]} themes need`,
+    });
   else if (declared) add('target', 2, 'ok', `Made for ${SYSTEM[declared]}`, 'The theme’s details name a system the station accepts.');
   else if (input.hasDetails)
     add('target', 2, 'warn', 'Does not say which system it is for', 'The theme’s details name no HyperOS version this app knows, so the store may not match it to the right phones.', { label: 'Choose system', to: 'target' });
@@ -205,23 +214,33 @@ function pageChecks({ page, chosen, updateOf, own, moving, ...input }: Readiness
     else if (badTag) add('tags', 2, 'bad', `The tag “${badTag}” is not accepted`, 'Tags are up to 20 characters, without commas or semicolons.', { label: 'Pick tags', to: 'store-page' });
     else add('tags', 2, 'ok', plural(chosen.tags.length, 'tag'), chosen.tags.join(', '));
 
-    // A name cut to the store's 18 characters is still the same name.
-    const name = page.productName.trim();
-    const sameName = !name || own.title.trim() === name || (own.title.trim().length > LIMITS.name && own.title.trim().startsWith(name));
-    const version = page.versionName.trim();
-    const differs = [!sameName && `name (“${own.title.trim() || 'empty'}”)`, version && own.version.trim() !== version && `version (${own.version.trim() || 'empty'})`].filter(Boolean);
-    if (differs.length && input.hasDetails)
-      add('same-details', 1, 'warn', `The theme itself has another ${differs.join(' and ')}`, 'The package carries its own details. They should say the same as the store page.', { label: 'Copy into the theme', to: 'copy-details' });
+    const differ = detailsDiffer(own, page);
+    if ((differ.title || differ.version) && input.hasDetails) {
+      const now = [differ.title && `name “${page.productName.trim()}”`, differ.version && `version ${page.versionName.trim()}`].filter(Boolean).join(' and ');
+      out.push({
+        id: 'same-details',
+        group: 'page',
+        state: 'ok',
+        weight: 1,
+        title: 'The theme gets the store page’s name and version',
+        why: `The package carries its own details. It gets the ${now} when you send it.`,
+        auto: `gives the theme itself the ${now}`,
+      });
+    }
   }
 
-  if (!updateOf && input.sameName)
-    add('same-name', 2, 'bad', `You already have a theme called “${input.sameName}”`, 'A second one with the same name is usually rejected. Publish it as a new version, or change the name.', pageFix);
+  if (!updateOf && input.existing) {
+    const { name, updatable, separate } = input.existing;
+    if (separate) add('same-name', 2, 'bad', `You already have a theme called “${name}”`, 'A second one with the same name is usually rejected. Give this one another name.', pageFix);
+    else if (!updatable) add('same-name', 2, 'bad', `“${name}” is still being reviewed`, 'Xiaomi takes a new version once that review is finished.');
+    else add('same-name', 2, 'ok', `Goes up as a new version of “${name}”`, 'It is already in the store under your account.');
+  }
 
   if (updateOf?.live) {
     const version = page.versionName.trim();
     const log = [...page.changeLog.trim()].length;
-    if (version && version === updateOf.versionName.trim()) add('version', 2, 'bad', `Version ${version} is already in the store`, 'A new version needs a higher number.', store);
-    if (!log || log > LIMITS.text) add('change-log', 2, 'bad', log ? 'The change log is too long' : 'No change log', 'The station asks what changed in a new version, in up to 1000 characters.', { label: 'Write it', to: 'store-page' });
+    if (version && version === updateOf.versionName.trim()) add('version', 2, 'bad', `Version ${version} is already in the store`, 'A new version needs a higher number.', { label: 'Change it', to: 'whats-new' });
+    if (!log || log > LIMITS.text) add('change-log', 2, 'bad', log ? 'The change log is too long' : 'No change log', 'The station asks what changed in a new version, in up to 1000 characters.', { label: 'Write it', to: 'whats-new' });
     else add('change-log', 2, 'ok', 'Says what changed', page.changeLog.trim().split('\n')[0]);
   }
 

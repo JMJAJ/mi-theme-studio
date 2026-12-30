@@ -2,16 +2,16 @@
 // does the fixes it offers. The judging itself is in lib/publishReadiness.
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
-import { api, type DesignerProofInfo } from '../lib/api';
+import { api, type DesignerProductRow, type DesignerProofInfo } from '../lib/api';
 import { partName } from '../lib/partNames';
 import { fileName } from '../lib/paths';
 import { isMoving, leftovers, missingPreviews, readiness, verdict, type Check, type FixTo, type Verdict } from '../lib/publishReadiness';
 import { rejectedReview, showsInPreviews, staleParts, type PartPrint } from '../lib/publishRecord';
-import { targetGaps, targetOf } from '../lib/themeTarget';
+import { metaField, targetGaps, targetOf } from '../lib/themeTarget';
 import type { MetadataView, ProjectSnapshot } from '../lib/types';
 import { openPreviews } from '../components/views/PreviewGenerator';
 import * as A from './actions';
-import { copyDetails, detailsFrom, existingEntry, fillForm, makeFor, pausePublishing, projectId, resumePublishing, signIn, startPublishing, ticked, usePublish, usePublished } from './publish';
+import { canUpdate, detailsFrom, existingEntry, fillForm, pausePublishing, projectId, resumePublishing, signIn, startPublishing, ticked, usePublish, usePublished } from './publish';
 import { useRecord } from './publishNotes';
 import { useStore } from './store';
 
@@ -55,6 +55,12 @@ function staleByEdits(project: ProjectSnapshot): string[] {
 export interface Readiness {
   checks: Check[];
   verdict: Verdict;
+  /** The theme's details have no name in any language. */
+  nameless: boolean;
+  /** The theme's own entry in the store, when it has one. */
+  entry: DesignerProductRow | null;
+  /** That entry is with Xiaomi; a new version has to wait. */
+  waiting: boolean;
 }
 
 /** null until the first answer is there. */
@@ -92,6 +98,8 @@ export function useReadiness(): Readiness | null {
         : { ...detailsFrom(info, nickname), versionName: info.version, changeLog: '' };
     const borrowed = info?.attributions ?? [];
     const updateOf = started ? publish.updateOf : null;
+    const separate = started && publish.separate;
+    const entry = updateOf ? undefined : existingEntry(published, separate ? null : record?.productId, page.productName);
     const checks = readiness({
       files: project.files,
       totalBytes: project.totalBytes,
@@ -104,13 +112,12 @@ export function useReadiness(): Readiness | null {
       chosen: started
         ? {
             tags: publish.tags,
-            station: publish.miuiVersion,
             video: !!publish.gifUrl,
             proof: { own: publish.ownProof, files: ticked(publish), gone: publish.goneFiles, notes: publish.sources },
           }
         : null,
       updateOf,
-      sameName: updateOf ? null : (existingEntry(published, record?.productId, page.productName)?.productName ?? null),
+      existing: entry ? { name: entry.productName, updatable: canUpdate(entry), separate } : null,
       moving: facts.moving,
       stale: (record?.drawn && facts.prints ? staleParts(record.drawn, facts.prints) : staleByEdits(project)).map(partName),
       borrowed: {
@@ -121,7 +128,16 @@ export function useReadiness(): Readiness | null {
       reasons: rejectedReview(record)?.reasons ?? [],
       signedIn: !!designer?.signedIn,
     });
-    return { checks, verdict: verdict(checks) };
+    const meta = facts.meta;
+    const named = !!metaField(meta, 'title') || !!meta?.localized.some((l) => l.field === 'title' && l.value.trim());
+    const mine = (updateOf ? published.find((r) => r.productId === updateOf.productId) : separate ? null : entry) ?? null;
+    return {
+      checks,
+      verdict: verdict(checks),
+      nameless: !!meta?.exists && !meta.error && !named,
+      entry: mine,
+      waiting: !!mine && !canUpdate(mine),
+    };
   }, [project, validation, designer, published, publish, facts, record, id]);
 }
 
@@ -141,11 +157,9 @@ export function runFix(to: FixTo) {
     case 'create-details':
       return void A.createDescription();
     case 'target':
-      return showSection('theme-target-section');
-    case 'fix-target': {
-      const target = targetOf(useFacts.getState().meta);
-      return void (target ? makeFor(target) : showSection('theme-target-section'));
-    }
+      showSection('theme-target-section');
+      setTimeout(() => document.getElementById('theme-target')?.focus(), 80);
+      return;
     case 'parts':
       return A.goTo('design');
     case 'validate':
@@ -164,8 +178,11 @@ export function runFix(to: FixTo) {
       return startPublishing(undefined, 'details');
     case 'proof':
       return startPublishing(undefined, 'proof');
-    case 'copy-details':
-      return void copyDetails();
+    case 'whats-new':
+      startPublishing(undefined, 'submit');
+      // The step may only now be drawn.
+      setTimeout(() => document.getElementById('publish-whats-new')?.focus(), 60);
+      return;
     case 'reasons': {
       const here = document.getElementById('review-notes');
       if (here) here.scrollIntoView({ behavior: 'smooth', block: 'center' });

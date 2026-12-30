@@ -1,8 +1,10 @@
+import type { ReactNode } from 'react';
 import { AlertTriangle, CircleX, Info, Moon, RefreshCw, Wrench } from 'lucide-react';
 import type { Issue } from '../../lib/types';
 import { useStore } from '../../state/store';
 import { useColors } from '../../state/colors';
 import * as A from '../../state/actions';
+import { runCommand } from '../../state/commands';
 import { api } from '../../lib/api';
 import { lineOf } from '../../lib/mamlEdit';
 
@@ -70,24 +72,99 @@ function charIndexOfByte(text: string, byte: number) {
   return i;
 }
 
-export function ProblemList({ limit }: { limit?: number }) {
+/** The button that puts a problem right, when the app knows how. */
+function IssueFix({ issue }: { issue: Issue }) {
+  const act = (label: string, icon: ReactNode, title: string, run: () => void) => (
+    <button
+      className="btn btn-sm"
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation();
+        run();
+      }}
+    >
+      {icon} {label}
+    </button>
+  );
+  const { fix, path } = issue;
+  if (fix === 'pack-folder' && path) return act('Pack folder', <Wrench />, 'Pack the folder into one archive, the way phones read it', () => void A.packFolder(path));
+  if (fix === 'convert-format' && path) return act('Convert', <Wrench />, CONVERT, () => void A.convertImages([path]));
+  if (fix === 'create-description') return act('Create', <Wrench />, 'Add a description.xml', () => void A.createDescription());
+  if (fix === 'dark-colors')
+    return act('Show colours', <Moon />, 'List the colours without a dark value on the Colours page', () => {
+      useColors.setState({ filter: 'missing' });
+      A.goTo('design', 'colors');
+    });
+  return null;
+}
+
+const CONVERT = 'Re-encode to the format the file name says; names and references stay the same';
+export const convertible = (issues: Issue[]) => issues.filter((i) => i.fix === 'convert-format' && i.path).map((i) => i.path!);
+
+/** Names in backticks as code, the way the checker writes them. */
+const worded = (message: string) => message.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+
+/** Some of the problems, a few at a time, each with its file below and one button. */
+export function ProblemDigest({ issues, max = 6 }: { issues: Issue[]; max?: number }) {
+  // Many pictures with one fix are one line; the row they stand under has its button.
+  const pictures = convertible(issues);
+  const single = pictures.length > 1 ? issues.filter((i) => i.fix !== 'convert-format') : issues;
+  const shown = single.slice(0, max);
+  return (
+    <div className="digest" role="list">
+      {pictures.length > 1 && (
+        <div className="digest-row" role="listitem">
+          <span className="grow">
+            {pictures.length} pictures are stored in another format than their name says
+            <span className="path" title={pictures.join('\n')}>{pictures.slice(0, 4).map((p) => p.slice(p.lastIndexOf('/') + 1)).join(', ')}{pictures.length > 4 ? ` and ${pictures.length - 4} more` : ''}</span>
+          </span>
+        </div>
+      )}
+      {shown.map((issue, i) => (
+        <div key={i} className="digest-row" role="listitem" title={issue.code}>
+          <span className="grow">
+            {worded(issue.message)}
+            {issue.path && <span className="path">{issue.path}</span>}
+          </span>
+          {issue.fix ? (
+            <IssueFix issue={issue} />
+          ) : (
+            issue.path && (
+              <button className="btn btn-sm" onClick={() => openIssue(issue)}>
+                Open file
+              </button>
+            )
+          )}
+        </div>
+      ))}
+      {single.length > shown.length && (
+        <div className="digest-row">
+          <button className="btn-link" onClick={() => runCommand('view.problems')}>
+            Show all {single.length} in the Problems panel
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ProblemList() {
   const validation = useStore((s) => s.validation);
   if (!validation) return <div className="tree-empty">Validation has not run yet.</div>;
   if (!validation.issues.length) return <div className="tree-empty">No problems found in {validation.checkedFiles} files.</div>;
-  const issues = limit ? validation.issues.slice(0, limit) : validation.issues;
-  const convertible = validation.issues.filter((i) => i.fix === 'convert-format' && i.path).map((i) => i.path!);
+  const pictures = convertible(validation.issues);
   return (
     <div role="list">
-      {convertible.length > 1 && (
+      {pictures.length > 1 && (
         <div className="problem-row problem-bulk">
           <RefreshCw className="warn" />
-          <span className="ellipsis">{convertible.length} images are stored in a different format than their extension says.</span>
-          <button className="btn btn-sm btn-primary" title="Re-encode each file to the format its extension names; names and references stay the same" onClick={() => void A.convertImages(convertible)}>
+          <span className="ellipsis">{pictures.length} images are stored in a different format than their extension says.</span>
+          <button className="btn btn-sm" title={CONVERT} onClick={() => void A.convertImages(pictures)}>
             <Wrench /> Convert all
           </button>
         </div>
       )}
-      {issues.map((issue, i) => (
+      {validation.issues.map((issue, i) => (
         <div
           key={i}
           role="listitem"
@@ -99,57 +176,10 @@ export function ProblemList({ limit }: { limit?: number }) {
         >
           {issueIcon(issue)}
           <span className="ellipsis">{issue.message}</span>
-          {issue.fix === 'pack-folder' && issue.path && (
-            <button
-              className="btn btn-sm"
-              onClick={(e) => {
-                e.stopPropagation();
-                void A.packFolder(issue.path!);
-              }}
-            >
-              <Wrench /> Pack folder
-            </button>
-          )}
-          {issue.fix === 'convert-format' && issue.path && (
-            <button
-              className="btn btn-sm"
-              title="Re-encode the file to the format its extension names"
-              onClick={(e) => {
-                e.stopPropagation();
-                void A.convertImages([issue.path!]);
-              }}
-            >
-              <Wrench /> Convert
-            </button>
-          )}
-          {issue.fix === 'dark-colors' && (
-            <button
-              className="btn btn-sm"
-              title="List the colours without a dark value on the Colours page"
-              onClick={(e) => {
-                e.stopPropagation();
-                useColors.setState({ filter: 'missing' });
-                A.goTo('design', 'colors');
-              }}
-            >
-              <Moon /> Show colours
-            </button>
-          )}
-          {issue.fix === 'create-description' && (
-            <button
-              className="btn btn-sm"
-              onClick={(e) => {
-                e.stopPropagation();
-                void A.createDescription();
-              }}
-            >
-              <Wrench /> Create
-            </button>
-          )}
+          <IssueFix issue={issue} />
           {issue.path && <span className="path">{issue.path}</span>}
         </div>
       ))}
-      {limit && validation.issues.length > limit && <div className="tree-empty">…and {validation.issues.length - limit} more in the Problems panel.</div>}
     </div>
   );
 }

@@ -42,6 +42,32 @@ describe('theme target', () => {
     expect(changes.fields.map((f) => f.name)).not.toContain('editorVersion');
   });
 
+  // A theme with its names in English only was refused as having no name, designer or creator.
+  const texts = (locales: string[]) =>
+    ['title', 'designer', 'author'].flatMap((field) => locales.map((locale) => ({ field, locale, value: field === 'title' ? 'Vagabond' : 'Jxint' })));
+  const named = { ...official, title: 'Vagabond', designer: 'Jxint', author: 'Jxint' };
+
+  it('names the theme in both languages the station reads', () => {
+    const english = { ...view(named), localized: [...texts(['en_US']), { field: 'description', locale: 'en_US', value: 'Miyamoto Musashi' }] };
+    expect(targetGaps(english)).toEqual(['the title, designer and author in Chinese (China)']);
+    const changes = targetChanges(os3, english);
+    expect(changes.localized).toEqual([
+      { field: 'title', locale: 'zh_CN', value: 'Vagabond' },
+      { field: 'designer', locale: 'zh_CN', value: 'Jxint' },
+      { field: 'author', locale: 'zh_CN', value: 'Jxint' },
+    ]);
+    expect(changes.fields).toContainEqual({ name: 'description', value: 'Miyamoto Musashi' });
+    expect(targetChanges(os2, english).localized).toEqual([]);
+  });
+
+  it('keeps names already given per language, and adds none to a theme without any', () => {
+    const both = { ...view(named), localized: texts(['en_US', 'zh_CN']) };
+    expect(targetGaps(both)).toEqual([]);
+    expect(targetChanges(os3, both).localized).toEqual([]);
+    expect(targetGaps(view(named))).toEqual([]);
+    expect(targetChanges(os3, view(named)).localized).toEqual([]);
+  });
+
   it('says what a HyperOS 3 theme still lacks', () => {
     expect(targetGaps(view(official))).toEqual([]);
     // What only raising uiVersion gives: the station refuses it.

@@ -2,15 +2,17 @@
 // and change log, and a way to publish a new version of one.
 import { useEffect, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { ChevronDown, ChevronRight, CircleUserRound, Download, ExternalLink, Loader2, RefreshCw, Send } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, ExternalLink, ImageOff, Loader2, RefreshCw, Send } from 'lucide-react';
 import { api, errorMessage, type DesignerProductDetail, type DesignerProductRow, type DesignerVersionRow } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
 import { useStore } from '../../state/store';
 import type { Review } from '../../lib/publishRecord';
 import { noteStation, recordOf, useNotes, useRecord } from '../../state/publishNotes';
-import { canUpdate, existingEntry, refreshPublished, refusalReasons, reviewState, signIn, startPublishing, usePublish, usePublished } from '../../state/publish';
+import { canUpdate, existingEntry, refreshPublished, refusalReasons, reviewState, startPublishing, usePublish, usePublished } from '../../state/publish';
 
 const STATION = 'https://zhuti.designer.intl.xiaomi.com';
+/** Themes listed before the rest is folded away. */
+const FEW = 3;
 const SYSTEMS: Record<string, string> = { V12: 'MIUI 12', V15: 'Xiaomi HyperOS', V17: 'Xiaomi HyperOS 3' };
 
 function when(iso?: string | null): string {
@@ -35,41 +37,36 @@ export function PublishedThemes() {
   const project = useStore((s) => s.project);
   const { rows, loading, loaded, error } = usePublished();
   const [open, setOpen] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const productId = useRecord()?.productId;
 
   useEffect(() => {
     if (designer?.signedIn && !loaded && !loading) void refreshPublished();
   }, [designer?.signedIn]);
 
-  if (!designer) return null;
+  // Signing in is offered where publishing starts.
+  if (!designer?.signedIn) return null;
 
   const mine = project ? existingEntry(rows, productId, project.title) : undefined;
   const isThis = (row: DesignerProductRow) => row === mine;
   const sorted = [...rows].sort((a, b) => Number(isThis(b)) - Number(isThis(a)));
+  const shown = showAll || sorted.length <= FEW + 1 ? sorted : sorted.slice(0, FEW);
 
   return (
     <div className="section published">
       <div className="section-head">
-        <h2>Published on Xiaomi Themes</h2>
-        {designer.signedIn && (
-          <div className="actions">
-            <button className="btn btn-sm" onClick={() => void refreshPublished()} disabled={loading} title="Refresh">
-              {loading ? <Loader2 className="spin" /> : <RefreshCw />} Refresh
-            </button>
-            <button className="btn btn-sm" onClick={() => void openUrl(`${STATION}/`)}>
-              <ExternalLink /> Design Station
-            </button>
-          </div>
-        )}
+        <h2>Your themes in the store</h2>
+        <div className="actions">
+          <button className="btn btn-sm btn-icon btn-ghost" onClick={() => void refreshPublished()} disabled={loading} title="Look again" aria-label="Look again">
+            {loading ? <Loader2 className="spin" /> : <RefreshCw />}
+          </button>
+          <button className="btn btn-sm btn-ghost" onClick={() => void openUrl(`${STATION}/`)}>
+            <ExternalLink /> Design Station
+          </button>
+        </div>
       </div>
 
-      {!designer.signedIn ? (
-        <div className="surface surface-pad published-empty">
-          <CircleUserRound />
-          <span className="grow muted">Sign in to see the themes you have published, their review status and versions.</span>
-          <button className="btn btn-sm btn-primary" onClick={() => void signIn()}>Sign in</button>
-        </div>
-      ) : error ? (
+      {error ? (
         <div className="surface surface-pad published-empty">
           <span className="grow err">{error}</span>
           <button className="btn btn-sm" onClick={() => void refreshPublished()}>Try again</button>
@@ -82,9 +79,15 @@ export function PublishedThemes() {
         <div className="surface surface-pad published-empty"><Loader2 className="spin" /> <span className="muted">Loading your themes…</span></div>
       ) : (
         <div className="surface published-list">
-          {sorted.map((row) => (
+          {shown.map((row) => (
             <ProductRow key={row.productId} row={row} mine={isThis(row)} open={open === row.productId} onToggle={() => setOpen(open === row.productId ? null : row.productId)} />
           ))}
+          {shown.length < sorted.length && (
+            <button className="checklist-fold published-rest" onClick={() => setShowAll(true)}>
+              <span className="grow">Show your {sorted.length - shown.length} other themes</span>
+              <ChevronRight className="muted" />
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -145,7 +148,7 @@ function ProductRow({ row, mine, open, onToggle }: { row: DesignerProductRow; mi
     <div className={`published-row ${open ? 'is-open' : ''}`}>
       <button className="published-head" onClick={onToggle} aria-expanded={open}>
         {open ? <ChevronDown className="muted" /> : <ChevronRight className="muted" />}
-        {row.showedSnapshot ? <img className="published-thumb" src={row.showedSnapshot} alt="" /> : <span className="published-thumb" />}
+        {row.showedSnapshot ? <img className="published-thumb" src={row.showedSnapshot} alt="" /> : <span className="published-thumb"><ImageOff /></span>}
         <span className="published-name">
           <b>{row.productName}</b>
           {mine && <span className="badge">This theme</span>}

@@ -1,43 +1,55 @@
-// "Ready to publish?": the score with what is still open, on Check & export and along the
-// publish steps, and what reviewers said last time as a list to tick off.
+// What is still open before a theme is exported or published: the to-do list on Check &
+// export, the score along the publish steps, and what reviewers said last time as a list
+// to tick off.
 import { useState } from 'react';
-import { ChevronRight, Loader2, Plus, X } from 'lucide-react';
+import { ChevronRight, Plus, X } from 'lucide-react';
 import type { Check, Verdict } from '../../lib/publishReadiness';
 import { reasonTarget, rejectedReview, type ReasonTarget } from '../../lib/publishRecord';
 import * as A from '../../state/actions';
 import { startPublishing } from '../../state/publish';
 import { dropReason, noteReason, setReasonDone, useRecord } from '../../state/publishNotes';
 import { runFix, useReadiness, type Readiness } from '../../state/readiness';
-import { CheckRows, type CheckRow } from './CheckRows';
+import { CheckGroups, CheckRows, type CheckRow } from './CheckRows';
 import { openPreviews } from './PreviewGenerator';
+import { convertible, ProblemDigest } from './ProblemList';
+import { useStore } from '../../state/store';
 
-const toneOf = (v: Verdict) => (v.bad ? 'err' : v.warn ? 'warn' : 'ok');
+export const toneOf = (v: Pick<Verdict, 'bad' | 'warn'>) => (v.bad ? 'err' : v.warn ? 'warn' : 'ok');
 const rowsOf = (checks: Check[]): CheckRow[] => checks.map(({ id, state, title, why, fix }) => ({ id, state, title, why, fix: fix && { label: fix.label, run: () => runFix(fix.to) } }));
 
-function Ring({ verdict }: { verdict: Verdict }) {
+export function Ring({ verdict }: { verdict: Verdict }) {
   return (
-    <span className={`ready-ring tone-${toneOf(verdict)}`} style={{ '--part': `${verdict.score}%` } as React.CSSProperties} role="img" aria-label={`Publish readiness ${verdict.score} of 100`}>
+    <span className={`ready-ring tone-${toneOf(verdict)}`} style={{ '--part': `${verdict.score}%` } as React.CSSProperties} role="img" title={`Publish readiness: ${verdict.score} of 100. It stays below 60 while something has to be fixed.`} aria-label={`Publish readiness ${verdict.score} of 100`}>
       <b>{verdict.score}</b>
     </span>
   );
 }
 
-/** On Check & export. */
-export function ReadinessSection() {
-  const ready = useReadiness();
+/** On Check & export: everything that is open, once, with the fix beside it. */
+export function TodoList({ checks, later }: { checks: Check[]; later?: boolean }) {
+  const issues = useStore((s) => s.validation?.issues) ?? [];
+  const review = rejectedReview(useRecord());
+  const errors = issues.filter((i) => i.severity === 'error');
+  const others = [...issues.filter((i) => i.severity === 'warning'), ...issues.filter((i) => i.severity === 'info')];
+  const pictures = convertible(others);
+  const row = (r: CheckRow): CheckRow => {
+    // The files and the reasons are listed right here, so their rows open instead of leading elsewhere.
+    if (r.id === 'files' && r.state === 'bad' && errors.length) return { ...r, fix: undefined, anchor: 'problems', open: true, more: <ProblemDigest issues={errors} /> };
+    if (r.id === 'file-warnings')
+      return { ...r, anchor: errors.length ? undefined : 'problems', more: <ProblemDigest issues={others} />, fix: pictures.length > 1 ? { label: `Convert ${pictures.length} pictures`, run: () => void A.convertImages(pictures) } : undefined };
+    if (r.id === 'files' && r.state === 'ok' && others.length) return { ...r, more: <ProblemDigest issues={others} /> };
+    if (r.id === 'reasons' && review)
+      return { ...r, fix: undefined, open: r.state !== 'ok', why: [review.version && `Version ${review.version}`, day(review.at), r.state === 'ok' ? r.why : 'Tick each one once it is fixed.'].filter(Boolean).join(' · '), more: <ReviewNotes inRow /> };
+    return r;
+  };
   return (
-    <div className="section checklist" id="publish-readiness">
-      <div className="ready-head">
-        {ready ? <Ring verdict={ready.verdict} /> : <Loader2 className="spin muted" />}
-        <div className="grow">
-          <h2>Ready to publish?</h2>
-          <span className={ready ? toneOf(ready.verdict) : 'muted'}>{ready ? ready.verdict.text : 'Looking at the theme…'}</span>
-        </div>
+    <>
+      <CheckGroups rows={rowsOf(checks).map(row)} later={later} />
+      <div className="checklist-foot">
+        <span>The app can’t check everything. Xiaomi’s reviewers decide, and look at the design as well.</span>
+        {!review && <ReviewNotes />}
       </div>
-      {ready && <CheckRows rows={rowsOf(ready.checks)} />}
-      <p className="field-hint ready-note">The score counts what this app can check. Xiaomi’s reviewers decide, and look at the design as well.</p>
-      <ReviewNotes />
-    </div>
+    </>
   );
 }
 
@@ -59,7 +71,7 @@ export function ReadinessStrip({ full }: { full?: boolean }) {
         </span>
         {!full && todo.length > 0 && <ChevronRight className={`muted ${open ? 'is-open' : ''}`} />}
       </button>
-      {shown && todo.length > 0 && <CheckRows rows={rowsOf(todo)} all />}
+      {shown && todo.length > 0 && <CheckRows rows={rowsOf(todo)} />}
     </div>
   );
 }
@@ -68,7 +80,7 @@ export function ReadinessStrip({ full }: { full?: boolean }) {
 export function ProofChecks({ ready }: { ready: Readiness | null }) {
   const checks = ready?.checks.filter((c) => c.group === 'proof') ?? [];
   // The buttons lead to this very step.
-  return checks.length ? <CheckRows rows={rowsOf(checks).map((c) => ({ ...c, fix: undefined }))} all /> : null;
+  return checks.length ? <CheckRows rows={rowsOf(checks).map((c) => ({ ...c, fix: undefined }))} /> : null;
 }
 
 const GO: Record<ReasonTarget, { label: string; run: () => void }> = {
@@ -86,7 +98,7 @@ const day = (iso: string) => {
 };
 
 /** Why the last review was turned down, kept with the theme and ticked off one by one. */
-export function ReviewNotes({ addable = true }: { addable?: boolean }) {
+export function ReviewNotes({ addable = true, inRow = false }: { addable?: boolean; /** Under a row that already says what this is. */ inRow?: boolean }) {
   const review = rejectedReview(useRecord());
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState('');
@@ -98,15 +110,17 @@ export function ReviewNotes({ addable = true }: { addable?: boolean }) {
   if (!review && !addable) return null;
   const left = review?.reasons.filter((r) => !r.done).length ?? 0;
   return (
-    <div id="review-notes" className={review ? 'review-notes' : undefined}>
+    <div id="review-notes" className={inRow ? 'digest' : review ? 'review-notes' : undefined}>
       {review && (
         <>
-          <div className="review-notes-head">
-            <b>What the last review asked for</b>
-            <span className="muted">{[review.version && `version ${review.version}`, day(review.at)].filter(Boolean).join(', ')}</span>
-            <span className="grow" />
-            <span className={left ? 'err' : 'ok'}>{left ? `${left} of ${review.reasons.length} open` : 'All dealt with'}</span>
-          </div>
+          {!inRow && (
+            <div className="review-notes-head">
+              <b>What the last review asked for</b>
+              <span className="muted">{[review.version && `version ${review.version}`, day(review.at)].filter(Boolean).join(', ')}</span>
+              <span className="grow" />
+              <span className={left ? 'err' : 'ok'}>{left ? `${left} of ${review.reasons.length} open` : 'All dealt with'}</span>
+            </div>
+          )}
           {review.reasons.map((r) => {
             const target = reasonTarget(r.text);
             return (
@@ -120,7 +134,7 @@ export function ReviewNotes({ addable = true }: { addable?: boolean }) {
                     {GO[target].label}
                   </button>
                 )}
-                <button className="btn btn-sm btn-icon" aria-label="Remove this reason" title="Remove" onClick={() => dropReason(review.id, r.text)}>
+                <button className="btn btn-sm btn-icon btn-ghost" aria-label="Remove this reason" title="Remove" onClick={() => dropReason(review.id, r.text)}>
                   <X />
                 </button>
               </div>
